@@ -1,0 +1,41 @@
+{
+ "FixedFileInfo": {
+  "FileVersion": {
+   "Major": 1,
+   "Minor": 7,
+   "Patch": 4,
+   "Build": 0
+  },
+  "ProductVersion": {
+   "Major": 1,
+   "Minor": 7,
+   "Patch": 4,
+   "Build": 0
+  },
+  "FileFlagsMask": "3f",
+  "FileFlags ": "00",
+  "FileOS": "040004",
+  "FileType": "01",
+  "FileSubType": "00"
+ },
+ "StringFileInfo": {
+  "Comments": "",
+  "CompanyName": "JB VPN",
+  "FileDescription": "JB VPN — проверка совместимости",
+  "FileVersion": "1.11.15.0",
+  "InternalName": "JBVPN-Check",
+  "LegalCopyright": "© 2026 JB VPN",
+  "LegalTrademarks": "",
+  "OriginalFilename": "JBVPN-Check.exe",
+  "PrivateBuild": "",
+  "ProductName": "JB VPN — проверка совместимости",
+  "ProductVersion": "1.11.15.0",
+  "SpecialBuild": ""
+ },
+ "VarFileInfo": {
+  "Translation": {
+   "LangID": "0419",
+   "CharsetID": "04B0"
+  }
+ }
+}

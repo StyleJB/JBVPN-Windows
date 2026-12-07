@@ -1,0 +1,7 @@
+winres/icon256.png
+winres/icon128.png
+winres/icon64.png
+winres/icon48.png
+winres/icon32.png
+winres/icon24.png
+winres/icon16.png

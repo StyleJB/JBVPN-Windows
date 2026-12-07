@@ -1,0 +1,504 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>JB VPN</title>
+<style>
+@font-face{font-family:Inter;src:url(fonts/inter-400.ttf) format('truetype');font-weight:400}
+@font-face{font-family:Inter;src:url(fonts/inter-500.ttf) format('truetype');font-weight:500}
+@font-face{font-family:Inter;src:url(fonts/inter-600.ttf) format('truetype');font-weight:600}
+@font-face{font-family:Inter;src:url(fonts/inter-700.ttf) format('truetype');font-weight:700}
+
+:root{
+  --bg:#0A0B10; --panel:#101319; --panel2:#151922; --line:rgba(255,255,255,.07);
+  --text:#EDEFF6; --muted:#9AA3BA; --dim:#78809A; --faint:#5F6780;
+  --a1:#6E8BFF; --a2:#A46BFF; --ok:#3DDC97; --warn:#FFB648; --bad:#FF6B6B;
+  --r-lg:20px; --r-md:14px; --r-sm:10px;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1040px;height:700px;overflow:hidden}
+body{background:var(--bg);color:var(--text);font-family:Inter,system-ui,sans-serif;font-size:13px;-webkit-font-smoothing:antialiased}
+.app{width:1040px;height:700px;display:flex;flex-direction:column;position:relative;
+  background:radial-gradient(900px 420px at 78% -12%, rgba(110,139,255,.16), transparent 60%),
+             radial-gradient(700px 380px at 12% 108%, rgba(164,107,255,.12), transparent 62%), var(--bg)}
+
+/* titlebar */
+.titlebar{height:42px;flex:0 0 42px;display:flex;align-items:center;gap:10px;padding:0 10px 0 16px;-webkit-app-region:drag}
+.brand{display:flex;align-items:center;gap:9px}
+.mark{width:22px;height:22px;border-radius:7px;background:linear-gradient(145deg,var(--a1),var(--a2));display:grid;place-items:center;font-size:10px;font-weight:700;letter-spacing:.4px;color:#fff;box-shadow:0 4px 14px rgba(110,139,255,.35)}
+.brand b{font-size:12.5px;font-weight:600;letter-spacing:.2px}
+.brand span{font-size:11px;color:var(--faint);margin-left:2px}
+.tb-spacer{flex:1}
+.win-btns{display:flex;gap:4px;-webkit-app-region:no-drag}
+.wb{width:30px;height:24px;border-radius:6px;display:grid;place-items:center;color:var(--muted);cursor:pointer}
+.wb:hover{background:rgba(255,255,255,.06);color:var(--text)}
+.wb.close:hover{background:#E5484D;color:#fff}
+
+/* layout */
+.body{flex:1;display:flex;min-height:0;padding:0 14px 14px;gap:14px}
+.side{width:212px;flex:0 0 212px;display:flex;flex-direction:column;gap:6px;background:linear-gradient(180deg,rgba(255,255,255,.028),rgba(255,255,255,.012));border:1px solid var(--line);border-radius:16px;padding:12px 10px}
+.nav{display:flex;flex-direction:column;gap:2px}
+.nav a{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:10px;color:var(--muted);font-size:12.5px;font-weight:500;text-decoration:none;position:relative;cursor:pointer}
+.nav a svg{width:16px;height:16px;opacity:.85;flex:0 0 16px}
+.nav a:hover{background:rgba(255,255,255,.04);color:var(--text)}
+.nav a.on{background:linear-gradient(90deg,rgba(110,139,255,.16),rgba(110,139,255,.04));color:var(--text)}
+.nav a.on::before{content:"";position:absolute;left:0;top:9px;bottom:9px;width:2px;border-radius:2px;background:linear-gradient(180deg,var(--a1),var(--a2))}
+.side-sep{height:1px;background:var(--line);margin:8px 4px}
+.side-label{font-size:10px;letter-spacing:.9px;text-transform:uppercase;color:var(--faint);padding:4px 10px 2px}
+.node-mini{display:flex;align-items:center;gap:9px;padding:8px 10px;border-radius:10px;cursor:pointer;color:var(--muted);font-size:12px}
+.node-mini:hover{background:rgba(255,255,255,.04)}
+.node-mini .dot{width:6px;height:6px;border-radius:50%;background:var(--ok);box-shadow:0 0 8px rgba(61,220,151,.8);flex:0 0 6px}
+.node-mini .flag{font-size:13px}
+.node-mini .ping{margin-left:auto;font-size:11px;color:var(--faint);font-variant-numeric:tabular-nums}
+.side-foot{margin-top:auto;display:flex;flex-direction:column;gap:8px}
+.plan{display:flex;align-items:center;gap:9px;padding:9px 10px;border-radius:12px;background:linear-gradient(135deg,rgba(110,139,255,.14),rgba(164,107,255,.08));border:1px solid rgba(110,139,255,.22)}
+.avatar{width:26px;height:26px;border-radius:9px;background:rgba(255,255,255,.08);display:grid;place-items:center;font-size:11px;font-weight:600;color:#C9D2FF;flex:0 0 26px}
+.plan .who{min-width:0}
+.plan .who b{display:block;font-size:11px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.plan .who span{font-size:10px;color:var(--muted)}
+.ver{text-align:center;font-size:10px;color:var(--faint);letter-spacing:.3px}
+
+/* main + views */
+.main{flex:1;display:flex;flex-direction:column;gap:12px;min-width:0}
+.head{display:flex;align-items:center;gap:10px;padding:2px 2px 0;min-height:30px}
+.head h1{font-size:15px;font-weight:600;letter-spacing:.2px;white-space:nowrap}
+.head .grow{flex:1}
+.pill{display:flex;align-items:center;gap:7px;height:28px;padding:0 11px;border-radius:999px;font-size:11.5px;font-weight:500;border:1px solid var(--line);background:rgba(255,255,255,.03);color:var(--muted)}
+.pill .led{width:7px;height:7px;border-radius:50%;background:var(--dim)}
+body.on .pill{color:#9EF0C8;border-color:rgba(61,220,151,.3);background:rgba(61,220,151,.09)}
+body.on .pill .led{background:var(--ok);box-shadow:0 0 10px rgba(61,220,151,.9);animation:pulse 2.2s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.45}}
+.view{display:none;flex:1;min-height:0;flex-direction:column;gap:12px}
+.view.on{display:flex}
+
+/* search + controls */
+.search{height:28px;width:196px;border-radius:9px;background:rgba(255,255,255,.04);border:1px solid var(--line);display:flex;align-items:center;gap:7px;padding:0 10px;color:var(--dim);font-size:11.5px}
+.search input{background:none;border:none;outline:none;color:var(--text);font:inherit;font-size:11.5px;width:100%}
+.search input::placeholder{color:var(--faint)}
+.ghost{height:28px;padding:0 12px;border-radius:9px;border:1px solid var(--line);background:rgba(255,255,255,.04);color:var(--muted);font:inherit;font-size:11.5px;font-weight:500;cursor:pointer;display:flex;align-items:center;gap:6px}
+.ghost:hover{background:rgba(255,255,255,.08);color:var(--text)}
+.seg{display:flex;padding:3px;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid var(--line)}
+.seg button{border:none;background:none;color:var(--muted);font:inherit;font-size:11px;font-weight:500;padding:5px 11px;border-radius:8px;cursor:pointer}
+.seg button.on{background:rgba(255,255,255,.1);color:var(--text)}
+
+/* connect view */
+.cols{display:flex;gap:12px;min-height:0;flex:1}
+.hero{flex:1;position:relative;border-radius:var(--r-lg);overflow:hidden;min-width:0;background:radial-gradient(120% 90% at 50% 0%, rgba(110,139,255,.13), transparent 62%), linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);box-shadow:inset 0 1px 0 rgba(255,255,255,.05), inset 0 -60px 90px rgba(0,0,0,.35), 0 18px 40px rgba(0,0,0,.35);display:flex;flex-direction:column;align-items:center;justify-content:center}
+.hero::after{content:"";position:absolute;inset:0;pointer-events:none;border-radius:var(--r-lg);background:linear-gradient(160deg,rgba(255,255,255,.07),transparent 34%)}
+.orb-wrap{position:relative;width:236px;height:236px;display:grid;place-items:center;margin-top:-8px}
+.ring{position:absolute;inset:0;border-radius:50%;background:conic-gradient(from 210deg, rgba(110,139,255,0), var(--a1), var(--a2), rgba(164,107,255,0) 78%);-webkit-mask:radial-gradient(circle, transparent 0 62%, #000 63%);mask:radial-gradient(circle, transparent 0 62%, #000 63%);opacity:.25}
+body.on .ring{opacity:.95;animation:spin 9s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.orb{position:relative;width:186px;height:186px;border-radius:50%;display:grid;place-items:center;background:radial-gradient(circle at 50% 28%, #1B2130, #0D1017 70%);border:1px solid rgba(255,255,255,.08);box-shadow:inset 0 1px 0 rgba(255,255,255,.08), 0 24px 60px rgba(0,0,0,.55)}
+body.on .orb{animation:breathe 4.5s ease-in-out infinite;box-shadow:inset 0 1px 0 rgba(255,255,255,.1), 0 0 70px rgba(110,139,255,.28), 0 24px 60px rgba(0,0,0,.55)}
+@keyframes breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.012)}}
+.orb .glow{position:absolute;inset:14px;border-radius:50%;background:radial-gradient(circle at 50% 20%, rgba(110,139,255,.22), transparent 62%);opacity:0;transition:.4s}
+body.on .orb .glow{opacity:1}
+.orb svg{width:44px;height:44px;color:#6F7EA8;transition:.3s}
+body.on .orb svg{color:#C9D6FF}
+.srv{margin-top:2px;text-align:center}
+.srv .place{font-size:16px;font-weight:600;letter-spacing:.2px}
+.srv .place .flag{margin-right:6px}
+.srv .meta{margin-top:5px;display:flex;align-items:center;justify-content:center;gap:8px;color:var(--muted);font-size:11.5px}
+.chipdot{width:3px;height:3px;border-radius:50%;background:var(--dim)}
+.btn{margin-top:18px;height:44px;padding:0 30px;border-radius:12px;border:1px solid rgba(255,255,255,.1);font-family:inherit;font-size:13px;font-weight:600;letter-spacing:.2px;color:var(--text);cursor:pointer;background:rgba(255,255,255,.05);transition:.18s}
+.btn:hover{background:rgba(255,255,255,.09)}
+body:not(.on) .btn{color:#fff;border:none;background:linear-gradient(135deg,var(--a1),var(--a2));box-shadow:0 10px 26px rgba(110,139,255,.32)}
+body:not(.on) .btn:hover{filter:brightness(1.08);transform:translateY(-1px)}
+.hero-foot{position:absolute;left:0;right:0;bottom:0;padding:12px 16px;display:flex;gap:8px;justify-content:center}
+.tag{height:24px;display:flex;align-items:center;gap:6px;padding:0 9px;border-radius:8px;font-size:10.5px;color:var(--muted);background:rgba(255,255,255,.035);border:1px solid var(--line)}
+.col{width:266px;flex:0 0 266px;display:flex;flex-direction:column;gap:12px}
+.card{border-radius:16px;border:1px solid var(--line);background:linear-gradient(180deg,rgba(255,255,255,.032),rgba(255,255,255,.012));padding:12px 13px}
+.card h3{font-size:10.5px;letter-spacing:.85px;text-transform:uppercase;color:var(--faint);font-weight:600}
+.col .card:first-child{flex:1;display:flex;flex-direction:column}
+.spd{display:flex;align-items:baseline;gap:6px;margin-top:8px}
+.spd b{font-size:21px;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:-.4px}
+.spd span{font-size:11px;color:var(--muted)}
+.graph{margin-top:8px;width:100%;display:block;flex:1;min-height:56px}
+.tr{display:flex;align-items:center;gap:8px;padding:6px 0}
+.tr+.tr{border-top:1px solid var(--line)}
+.tr .ic{width:22px;height:22px;border-radius:7px;display:grid;place-items:center;background:rgba(255,255,255,.05);color:var(--muted);flex:0 0 22px}
+.tr .k{font-size:11.5px;color:var(--muted)}
+.tr .v{margin-left:auto;font-size:12px;font-weight:500;font-variant-numeric:tabular-nums}
+.sw{width:34px;height:20px;border-radius:999px;background:rgba(255,255,255,.1);position:relative;transition:.2s;cursor:pointer;flex:0 0 34px}
+.sw::after{content:"";position:absolute;top:3px;left:3px;width:14px;height:14px;border-radius:50%;background:#8A92A9;transition:.2s}
+.sw.on{background:linear-gradient(135deg,var(--a1),var(--a2));box-shadow:0 0 12px rgba(110,139,255,.45), inset 0 1px 0 rgba(255,255,255,.25)}
+.sw.on::after{left:17px;background:#fff}
+.nodes-strip{display:flex;gap:10px;height:96px;flex:0 0 96px}
+.node{flex:1;border-radius:var(--r-md);border:1px solid var(--line);padding:10px 12px;cursor:pointer;position:relative;background:linear-gradient(180deg,rgba(255,255,255,.03),rgba(255,255,255,.008));transition:.18s}
+.node:hover{border-color:rgba(255,255,255,.14);transform:translateY(-1px)}
+.node.sel{border-color:rgba(110,139,255,.45);background:linear-gradient(180deg,rgba(110,139,255,.14),rgba(110,139,255,.03))}
+.node .top{display:flex;align-items:center;gap:8px}
+.node .top .flag{font-size:15px}
+.node .top .nm{font-size:12px;font-weight:600}
+.node .top .pg{margin-left:auto;font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.node .cty{font-size:10.5px;color:var(--faint);margin-top:3px}
+.bars{margin-top:9px;display:flex;gap:3px;align-items:flex-end;height:12px}
+.bars i{flex:1;border-radius:2px;background:rgba(255,255,255,.09)}
+.bars i.f1{background:linear-gradient(180deg,var(--ok),rgba(61,220,151,.35))}
+.bars i.f2{background:linear-gradient(180deg,var(--warn),rgba(255,182,72,.3))}
+.selmark{position:absolute;right:10px;bottom:9px;font-size:9.5px;color:#BCC9FF;letter-spacing:.4px}
+
+/* ---------- nodes view ---------- */
+.nlist{display:flex;flex-direction:column;gap:8px;overflow:auto;padding-right:2px}
+.nrow{display:flex;align-items:center;gap:13px;padding:10px 14px;border-radius:var(--r-md);border:1px solid var(--line);background:linear-gradient(180deg,rgba(255,255,255,.028),rgba(255,255,255,.008));cursor:pointer;transition:.16s}
+.nrow:hover{border-color:rgba(255,255,255,.13);background:rgba(255,255,255,.05)}
+.nrow.sel{border-color:rgba(110,139,255,.45);background:linear-gradient(90deg,rgba(110,139,255,.13),rgba(110,139,255,.02));box-shadow:0 8px 24px rgba(110,139,255,.1)}
+.ntile{width:38px;height:38px;flex:0 0 38px;border-radius:12px;display:grid;place-items:center;font-size:18px;background:rgba(255,255,255,.05);border:1px solid var(--line)}
+.ninfo{min-width:0;width:190px}
+.ninfo b{display:block;font-size:12.5px;font-weight:600}
+.ninfo span{display:block;font-size:10.5px;color:var(--faint);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.spark{width:104px;height:26px;flex:0 0 104px;opacity:.9}
+.nstat{display:flex;flex-direction:column;gap:4px;width:64px}
+.nstat .v{font-size:11.5px;font-weight:500;font-variant-numeric:tabular-nums}
+.meter{height:4px;border-radius:3px;background:rgba(255,255,255,.08);overflow:hidden}
+.meter i{display:block;height:100%;border-radius:3px;background:linear-gradient(90deg,#2FBF84,#3DDC97)}
+.meter i.mid{background:linear-gradient(90deg,#E0A03B,#FFB648)}
+.check{width:18px;height:18px;flex:0 0 18px;border-radius:50%;border:1.5px solid rgba(255,255,255,.18);display:grid;place-items:center;margin-left:auto}
+.nrow.sel .check{background:linear-gradient(135deg,var(--a1),var(--a2));border:none}
+.check svg{opacity:0;width:10px;height:10px;color:#fff}
+.nrow.sel .check svg{opacity:1}
+.note{display:flex;align-items:center;gap:9px;padding:10px 13px;border-radius:var(--r-md);border:1px dashed rgba(255,255,255,.1);color:var(--dim);font-size:11px;background:rgba(255,255,255,.015)}
+.note b{color:var(--muted);font-weight:500}
+
+/* ---------- apps view ---------- */
+.acard{border-radius:var(--r-md);border:1px solid var(--line);background:linear-gradient(180deg,rgba(255,255,255,.028),rgba(255,255,255,.008));padding:4px 6px;overflow:auto;flex:1}
+.arow{display:flex;align-items:center;gap:12px;padding:9px 9px;border-radius:10px}
+.arow:hover{background:rgba(255,255,255,.04)}
+.arow+.arow{box-shadow:inset 0 1px 0 rgba(255,255,255,.05)}
+.atile{width:30px;height:30px;flex:0 0 30px;border-radius:9px;display:grid;place-items:center;font-size:12px;font-weight:700;color:#fff}
+.awho{min-width:0}
+.awho b{display:block;font-size:12px;font-weight:500}
+.awho span{display:block;font-size:10px;color:var(--faint);margin-top:1px}
+.arow .sw{margin-left:auto}
+.acount{font-size:11px;color:var(--dim);margin-left:auto}
+
+/* ---------- settings ---------- */
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-content:start;overflow:auto;padding-right:2px}
+.srow{display:flex;align-items:center;gap:10px;padding:9px 0}
+.srow+.srow{border-top:1px solid var(--line)}
+.srow .k{font-size:12px;color:var(--text)}
+.srow .sub{display:block;font-size:10px;color:var(--faint);margin-top:2px}
+.srow .sw,.srow .pillval{margin-left:auto}
+.pillval{display:flex;align-items:center;gap:6px;height:24px;padding:0 10px;border-radius:8px;background:rgba(255,255,255,.05);border:1px solid var(--line);color:var(--muted);font-size:11px;cursor:pointer}
+.pillval:hover{color:var(--text);background:rgba(255,255,255,.08)}
+.about{display:flex;align-items:center;gap:10px}
+.dot-ok{width:6px;height:6px;border-radius:50%;background:var(--ok);box-shadow:0 0 8px rgba(61,220,151,.8)}
+</style>
+</head>
+<body class="on">
+<div class="app">
+  <div class="titlebar">
+    <div class="brand"><div class="mark">JB</div><b>JB VPN</b><span>Windows</span></div>
+    <div class="tb-spacer"></div>
+    <div class="win-btns">
+      <div class="wb" title="Свернуть"><svg width="10" height="10" viewBox="0 0 10 10"><path d="M2 5h6" stroke="currentColor" stroke-width="1.2"/></svg></div>
+      <div class="wb" title="Развернуть"><svg width="10" height="10" viewBox="0 0 10 10"><rect x="2.2" y="2.2" width="5.6" height="5.6" rx="1" stroke="currentColor" stroke-width="1.1" fill="none"/></svg></div>
+      <div class="wb close" title="Закрыть"><svg width="10" height="10" viewBox="0 0 10 10"><path d="M2.5 2.5l5 5M7.5 2.5l-5 5" stroke="currentColor" stroke-width="1.2"/></svg></div>
+    </div>
+  </div>
+
+  <div class="body">
+    <aside class="side">
+      <nav class="nav">
+        <a class="on" data-view="connect"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3l7 3v6c0 4.2-2.9 7.6-7 9-4.1-1.4-7-4.8-7-9V6l7-3z"/></svg>Подключение</a>
+        <a data-view="nodes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/></svg>Узлы</a>
+        <a data-view="apps"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/></svg>Приложения</a>
+        <a data-view="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.9l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.9-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.9.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.9 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.9l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.9.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.9-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.9V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg>Настройки</a>
+      </nav>
+      <div class="side-sep"></div>
+      <div class="side-label">Быстрый выбор</div>
+      <div class="node-mini"><span class="dot"></span><span class="flag">🇳🇱</span>Амстердам<span class="ping">38</span></div>
+      <div class="node-mini"><span class="flag">🇫🇮</span>Хельсинки<span class="ping">54</span></div>
+      <div class="node-mini"><span class="flag">🇩🇪</span>Франкфурт<span class="ping">61</span></div>
+      <div class="node-mini"><span class="flag">🇺🇸</span>Финикс<span class="ping">142</span></div>
+      <div class="side-foot">
+        <div class="plan">
+          <div class="avatar">ЕБ</div>
+          <div class="who"><b>demo@example.com</b><span>Premium · до 12.12.2026</span></div>
+        </div>
+        <div class="ver">1.10.0</div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="head">
+        <h1 id="title">Подключение</h1>
+        <div class="grow"></div>
+        <div class="pill" id="statusPill"><span class="led"></span><span class="pill-txt">Защищено</span></div>
+      </div>
+
+      <!-- ================= CONNECT ================= -->
+      <section class="view on" id="v-connect">
+        <div class="cols">
+          <section class="hero">
+            <div class="orb-wrap">
+              <div class="ring"></div>
+              <div class="orb">
+                <div class="glow"></div>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 3l7 3v6c0 4.2-2.9 7.6-7 9-4.1-1.4-7-4.8-7-9V6l7-3z"/><path d="M9.2 12.1l2 2 3.6-3.9"/></svg>
+              </div>
+            </div>
+            <div class="srv">
+              <div class="place"><span class="flag">🇳🇱</span><span class="place-txt">Амстердам, Нидерланды</span></div>
+              <div class="meta"><span class="metro">38 мс</span><span class="chipdot"></span><span>Reality · VLESS</span></div>
+            </div>
+            <button class="btn" id="toggle">Отключить</button>
+            <div class="hero-foot">
+              <div class="tag"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v18M5 8l7-5 7 5"/></svg><span id="t-up">4.2 Мбит/с</span></div>
+              <div class="tag"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21V3M5 16l7 5 7-5"/></svg><span id="t-down">38.6 Мбит/с</span></div>
+              <div class="tag" id="t-time">12:41</div>
+            </div>
+          </section>
+          <aside class="col">
+            <div class="card">
+              <h3>Скорость</h3>
+              <div class="spd"><b id="spd">38.6</b><span>Мбит/с</span></div>
+              <svg class="graph" viewBox="0 0 224 52" preserveAspectRatio="none">
+                <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6E8BFF" stop-opacity=".5"/><stop offset="1" stop-color="#6E8BFF" stop-opacity="0"/></linearGradient></defs>
+                <path id="area" d="M0,40 L0,22 L18,26 L36,18 L54,24 L72,14 L90,19 L108,11 L126,16 L144,9 L162,15 L180,7 L198,13 L216,10 L224,12 L224,52 L0,52 Z" fill="url(#g)"/>
+                <path id="line" d="M0,22 L18,26 L36,18 L54,24 L72,14 L90,19 L108,11 L126,16 L144,9 L162,15 L180,7 L198,13 L216,10 L224,12" fill="none" stroke="#8FA5FF" stroke-width="1.6" stroke-linejoin="round"/>
+              </svg>
+            </div>
+            <div class="card">
+              <h3>Трафик сессии</h3>
+              <div class="tr"><div class="ic"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21V3M5 16l7 5 7-5"/></svg></div><div class="k">Загружено</div><div class="v">1.84 ГБ</div></div>
+              <div class="tr"><div class="ic"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v18M5 8l7-5 7 5"/></svg></div><div class="k">Отдано</div><div class="v">246 МБ</div></div>
+              <div class="tr"><div class="ic"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div><div class="k">В сети</div><div class="v">12:41</div></div>
+            </div>
+            <div class="card">
+              <h3>Раздельный туннель</h3>
+              <div class="tr"><div class="ic"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/><path d="M11 7.5h5.5V13"/></svg></div><div class="k">Только выбранные</div><div class="sw on"></div></div>
+              <div class="tr"><div class="ic"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h10M4 17h13"/></svg></div><div class="k">Приложений</div><div class="v">1</div></div>
+            </div>
+          </aside>
+        </div>
+        <div class="nodes-strip">
+          <div class="node sel">
+            <div class="top"><span class="flag">🇳🇱</span><span class="nm">Амстердам</span><span class="pg">38 мс</span></div>
+            <div class="cty">Нидерланды · 19502</div>
+            <div class="bars"><i class="f1" style="height:5px"></i><i class="f1" style="height:8px"></i><i class="f1" style="height:6px"></i><i class="f1" style="height:9px"></i><i class="f1" style="height:7px"></i><i class="f1" style="height:10px"></i><i style="height:4px"></i><i style="height:3px"></i></div>
+            <span class="selmark">ВЫБРАН</span>
+          </div>
+          <div class="node">
+            <div class="top"><span class="flag">🇫🇮</span><span class="nm">Хельсинки</span><span class="pg">54 мс</span></div>
+            <div class="cty">Финляндия · 53547</div>
+            <div class="bars"><i class="f1" style="height:4px"></i><i class="f1" style="height:6px"></i><i style="height:5px"></i><i style="height:7px"></i><i style="height:4px"></i><i style="height:3px"></i><i style="height:2px"></i><i style="height:2px"></i></div>
+          </div>
+          <div class="node">
+            <div class="top"><span class="flag">🇩🇪</span><span class="nm">Франкфурт</span><span class="pg">61 мс</span></div>
+            <div class="cty">Германия · 48390</div>
+            <div class="bars"><i class="f1" style="height:5px"></i><i class="f2" style="height:8px"></i><i class="f2" style="height:9px"></i><i class="f2" style="height:7px"></i><i style="height:5px"></i><i style="height:4px"></i><i style="height:3px"></i><i style="height:2px"></i></div>
+          </div>
+          <div class="node">
+            <div class="top"><span class="flag">🇺🇸</span><span class="nm">Финикс</span><span class="pg">142 мс</span></div>
+            <div class="cty">США · 13042</div>
+            <div class="bars"><i class="f2" style="height:3px"></i><i style="height:3px"></i><i style="height:2px"></i><i style="height:2px"></i><i style="height:2px"></i><i style="height:1px"></i><i style="height:1px"></i><i style="height:1px"></i></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= NODES ================= -->
+      <section class="view" id="v-nodes">
+        <div class="head" style="min-height:28px">
+          <div class="search"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/></svg><input placeholder="Поиск страны или города"></div>
+          <div class="grow"></div>
+          <button class="ghost"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 11a8 8 0 10-2.3 5.6"/><path d="M20 4v7h-7"/></svg>Проверить пинг</button>
+        </div>
+        <div class="nlist" id="nlist">
+          <div class="nrow sel">
+            <div class="ntile">🇳🇱</div>
+            <div class="ninfo"><b>Амстердам</b><span>Нидерланды · Reality · VLESS · :19502</span></div>
+            <svg class="spark" viewBox="0 0 104 26" preserveAspectRatio="none"><path d="M0,16 L13,14 L26,17 L39,11 L52,15 L65,10 L78,13 L91,9 L104,12" fill="none" stroke="#8FA5FF" stroke-width="1.4"/></svg>
+            <div class="nstat"><div class="v">38 мс</div><div class="meter"><i style="width:34%"></i></div></div>
+            <div class="check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M5 13l4 4 10-10"/></svg></div>
+          </div>
+          <div class="nrow">
+            <div class="ntile">🇫🇮</div>
+            <div class="ninfo"><b>Хельсинки</b><span>Финляндия · Reality · VLESS · :53547</span></div>
+            <svg class="spark" viewBox="0 0 104 26" preserveAspectRatio="none"><path d="M0,15 L13,17 L26,13 L39,16 L52,12 L65,15 L78,11 L91,14 L104,12" fill="none" stroke="#8FA5FF" stroke-width="1.4" opacity=".75"/></svg>
+            <div class="nstat"><div class="v">54 мс</div><div class="meter"><i style="width:52%"></i></div></div>
+            <div class="check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M5 13l4 4 10-10"/></svg></div>
+          </div>
+          <div class="nrow">
+            <div class="ntile">🇩🇪</div>
+            <div class="ninfo"><b>Франкфурт</b><span>Германия · Reality · VLESS · :48390</span></div>
+            <svg class="spark" viewBox="0 0 104 26" preserveAspectRatio="none"><path d="M0,13 L13,15 L26,11 L39,14 L52,10 L65,13 L78,9 L91,12 L104,10" fill="none" stroke="#8FA5FF" stroke-width="1.4" opacity=".75"/></svg>
+            <div class="nstat"><div class="v">61 мс</div><div class="meter"><i class="mid" style="width:64%"></i></div></div>
+            <div class="check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M5 13l4 4 10-10"/></svg></div>
+          </div>
+          <div class="nrow">
+            <div class="ntile">🇹🇷</div>
+            <div class="ninfo"><b>Стамбул</b><span>Турция · Reality · VLESS · :22311</span></div>
+            <svg class="spark" viewBox="0 0 104 26" preserveAspectRatio="none"><path d="M0,12 L13,14 L26,10 L39,13 L52,9 L65,12 L78,8 L91,11 L104,9" fill="none" stroke="#8FA5FF" stroke-width="1.4" opacity=".75"/></svg>
+            <div class="nstat"><div class="v">88 мс</div><div class="meter"><i class="mid" style="width:78%"></i></div></div>
+            <div class="check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M5 13l4 4 10-10"/></svg></div>
+          </div>
+          <div class="nrow">
+            <div class="ntile">🇺🇸</div>
+            <div class="ninfo"><b>Финикс</b><span>США · Reality · VLESS · :13042</span></div>
+            <svg class="spark" viewBox="0 0 104 26" preserveAspectRatio="none"><path d="M0,10 L13,12 L26,8 L39,11 L52,14 L65,9 L78,13 L91,10 L104,14" fill="none" stroke="#8FA5FF" stroke-width="1.4" opacity=".6"/></svg>
+            <div class="nstat"><div class="v">142 мс</div><div class="meter"><i class="mid" style="width:88%"></i></div></div>
+            <div class="check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M5 13l4 4 10-10"/></svg></div>
+          </div>
+        </div>
+        <div class="tr" style="padding:9px 12px;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.02)">
+          <div class="ic"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l2.4 5.4 5.6.5-4.2 3.9 1.2 5.6L12 15.6 6.9 18.4l1.2-5.6L3.9 8.9l5.6-.5L12 3z"/></svg></div>
+          <div class="k">Автовыбор лучшего узла по пингу</div><div class="sw on"></div>
+        </div>
+      </section>
+
+      <!-- ================= APPS ================= -->
+      <section class="view" id="v-apps">
+        <div class="head" style="min-height:28px">
+          <div class="seg">
+            <button class="on">Только выбранные</button>
+            <button>Все, кроме выбранных</button>
+          </div>
+          <div class="grow"></div>
+          <div class="search"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/></svg><input placeholder="Поиск приложения"></div>
+        </div>
+        <div class="acard">
+          <div class="arow">
+            <div class="atile" style="background:linear-gradient(145deg,#4285F4,#34A853)">G</div>
+            <div class="awho"><b>Google Chrome</b><span>Google LLC · 3 процесса</span></div>
+            <div class="sw on"></div>
+          </div>
+          <div class="arow">
+            <div class="atile" style="background:linear-gradient(145deg,#2AABEE,#229ED9)">✈</div>
+            <div class="awho"><b>Telegram Desktop</b><span>Telegram FZ-LLC · 1 процесс</span></div>
+            <div class="sw"></div>
+          </div>
+          <div class="arow">
+            <div class="atile" style="background:linear-gradient(145deg,#5865F2,#404EED)">D</div>
+            <div class="awho"><b>Discord</b><span>Discord Inc. · 4 процесса</span></div>
+            <div class="sw"></div>
+          </div>
+          <div class="arow">
+            <div class="atile" style="background:linear-gradient(145deg,#1B2838,#66C0F4)">S</div>
+            <div class="awho"><b>Steam</b><span>Valve Corporation · 2 процесса</span></div>
+            <div class="sw"></div>
+          </div>
+          <div class="arow">
+            <div class="atile" style="background:linear-gradient(145deg,#1DB954,#0F7A34)">♫</div>
+            <div class="awho"><b>Spotify</b><span>Spotify AB · 1 процесс</span></div>
+            <div class="sw"></div>
+          </div>
+          <div class="arow">
+            <div class="atile" style="background:linear-gradient(145deg,#2F67B2,#1C3F72)">qB</div>
+            <div class="awho"><b>qBittorrent</b><span>qBittorrent · 1 процесс</span></div>
+            <div class="sw on"></div>
+          </div>
+          <div class="arow">
+            <div class="atile" style="background:linear-gradient(145deg,#8A8F9C,#5A5F6B)">С</div>
+            <div class="awho"><b>Slack</b><span>Salesforce · 2 процесса</span></div>
+            <div class="sw"></div>
+          </div>
+        </div>
+        <div class="note"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg><b>Выбрано 2 приложения.</b> Их трафик пойдёт через узел, остальные — напрямую.</div>
+      </section>
+
+      <!-- ================= SETTINGS ================= -->
+      <section class="view" id="v-settings">
+        <div class="grid2">
+          <div class="card">
+            <h3>Подключение</h3>
+            <div class="srow"><div><div class="k">Запускать с Windows</div><span class="sub">Автозапуск в трее</span></div><div class="sw on"></div></div>
+            <div class="srow"><div><div class="k">Подключаться автоматически</div><span class="sub">При старте системы</span></div><div class="sw on"></div></div>
+            <div class="srow"><div><div class="k">Kill Switch</div><span class="sub">Блокировать сеть при обрыве</span></div><div class="sw on"></div></div>
+            <div class="srow"><div><div class="k">Протокол</div><span class="sub">Reality · VLESS</span></div><div class="pillval">Изменить<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M9 5l7 7-7 7"/></svg></div></div>
+          </div>
+
+          <div class="card">
+            <h3>Сеть</h3>
+            <div class="srow"><div><div class="k">DNS</div><span class="sub">Сервер разрешения имён</span></div><div class="pillval">1.1.1.1<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M9 5l7 7-7 7"/></svg></div></div>
+            <div class="srow"><div><div class="k">MTU</div><span class="sub">Размер пакета</span></div><div class="pillval">1500</div></div>
+            <div class="srow"><div><div class="k">Доступ к локальной сети</div><span class="sub">Принтеры, NAS в LAN</span></div><div class="sw"></div></div>
+            <div class="srow"><div><div class="k">Обход российских сайтов</div><span class="sub">Не гнать трафик .ru через VPN</span></div><div class="sw on"></div></div>
+          </div>
+
+          <div class="card">
+            <h3>Интерфейс</h3>
+            <div class="srow"><div><div class="k">Язык</div><span class="sub">Русский</span></div><div class="pillval">Изменить<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M9 5l7 7-7 7"/></svg></div></div>
+            <div class="srow"><div><div class="k">Тема</div><span class="sub">Тёмная</span></div><div class="pillval">Светлая<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M9 5l7 7-7 7"/></svg></div></div>
+            <div class="srow"><div><div class="k">Сворачивать в трей</div><span class="sub">При закрытии окна</span></div><div class="sw on"></div></div>
+            <div class="srow"><div><div class="k">Проверять обновления</div><span class="sub">Тихая проверка раз в сутки</span></div><div class="sw on"></div></div>
+          </div>
+
+          <div class="card">
+            <h3>О программе</h3>
+            <div class="srow"><div class="about"><div class="mark" style="width:28px;height:28px;border-radius:9px">JB</div><div><div class="k">JB VPN 1.10.0</div><span class="sub">Сборка от 03.11.2026 · x64</span></div></div><div class="pillval" style="background:none;border:none;color:#A9BCFF">Проверить</div></div>
+            <div class="srow"><div class="k">Статус лицензии</div><div class="pillval" style="color:#9EF0C8;border-color:rgba(61,220,151,.28);background:rgba(61,220,151,.09)"><span class="dot-ok"></span>До 12.12.2026</div></div>
+            <div class="srow"><div class="k">Открыть папку логов</div><div class="pillval">Открыть<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M9 5l7 7-7 7"/></svg></div></div>
+            <div class="srow"><div class="k">Сбросить настройки</div><span class="pillval" style="color:#FF9B9B;border-color:rgba(255,107,107,.25);background:rgba(255,107,107,.08)">Сбросить</span></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<script>
+const b = document.body;
+const titles = {connect:'Подключение', nodes:'Узлы', apps:'Приложения', settings:'Настройки'};
+const pill = document.getElementById('statusPill');
+
+function go(view){
+  document.querySelectorAll('.nav a').forEach(a => a.classList.toggle('on', a.dataset.view === view));
+  document.querySelectorAll('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + view));
+  document.getElementById('title').textContent = titles[view];
+  pill.style.display = view === 'connect' ? 'flex' : 'none';
+}
+document.querySelectorAll('.nav a').forEach(a => a.onclick = e => { e.preventDefault(); go(a.dataset.view); });
+
+// состояния подключения
+const btn = document.getElementById('toggle');
+const pillTxt = document.querySelector('.pill-txt');
+const place = document.querySelector('.place-txt');
+function setState(on){
+  b.classList.toggle('on', on);
+  btn.textContent = on ? 'Отключить' : 'Подключить';
+  pillTxt.textContent = on ? 'Защищено' : 'Не защищено';
+  place.textContent = on ? 'Амстердам, Нидерланды' : 'Соединение выключено';
+}
+btn.onclick = () => setState(!b.classList.contains('on'));
+
+// переключатели
+document.querySelectorAll('.sw').forEach(s => s.onclick = e => { e.stopPropagation(); s.classList.toggle('on'); });
+// выбор узла
+document.querySelectorAll('.nrow').forEach(r => r.onclick = () => {
+  document.querySelectorAll('.nrow').forEach(x => x.classList.remove('sel'));
+  r.classList.add('sel');
+});
+document.querySelectorAll('.node').forEach(n => n.onclick = () => {
+  document.querySelectorAll('.node').forEach(x => x.classList.remove('sel'));
+  n.classList.add('sel');
+  const m = n.querySelector('.selmark'); if (!m) { const s=document.createElement('span'); s.className='selmark'; s.textContent='ВЫБРАН'; n.appendChild(s); }
+  document.querySelectorAll('.selmark').forEach(x => { if (x.parentElement !== n) x.remove(); });
+});
+document.querySelectorAll('.seg button').forEach(x => x.onclick = () => {
+  document.querySelectorAll('.seg button').forEach(y => y.classList.remove('on')); x.classList.add('on');
+});
+
+// живая графика на экране подключения
+let t = 0;
+setInterval(() => {
+  if (!b.classList.contains('on')) return;
+  const g = document.getElementById('line'); if (!g) return;
+  t += .6;
+  const v = 30 + Math.sin(t) * 7 + Math.sin(t * 2.7) * 3 + Math.random() * 2;
+  document.getElementById('spd').textContent = v.toFixed(1);
+  document.getElementById('t-down').textContent = (v * 1.05).toFixed(1) + ' Мбит/с';
+  document.getElementById('t-up').textContent = (2.4 + Math.sin(t * 1.7) * 1.4).toFixed(1) + ' Мбит/с';
+  const pts = [];
+  for (let i = 0; i < 14; i++) pts.push([i * (224 / 13), 26 - Math.sin(t + i * .7) * 9 - Math.random() * 3]);
+  g.setAttribute('d', 'M' + pts.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' L'));
+  document.getElementById('area').setAttribute('d', 'M0,52 L' + pts.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' L') + ' L224,52 Z');
+}, 900);
+
+const q = new URLSearchParams(location.search);
+if (q.get('state') === 'off') setState(false);
+if (q.get('view')) go(q.get('view'));
+</script>
+</body>
+</html>

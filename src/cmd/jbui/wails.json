@@ -1,0 +1,18 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "JBVPN",
+  "outputfilename": "JBVPN",
+  "frontend:install": "",
+  "frontend:build": "",
+  "author": {
+    "name": "JB VPN",
+    "email": "support@jbvpn.ru"
+  },
+  "info": {
+    "companyName": "JB VPN",
+    "productName": "JB VPN",
+    "productVersion": "1.11.21",
+    "copyright": "© JB VPN",
+    "comments": "Быстрый и приватный VPN"
+  }
+}

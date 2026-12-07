@@ -1,0 +1,57 @@
+# секреты и локальные данные
+.env
+.env.*
+!.env.example
+**/secrets/
+**/*.key
+**/*.pem
+**/*.jks
+**/*.keystore
+**/data/*.db
+**/*.sqlite*
+
+# артефакты сборки
+build/
+dist/
+*.exe
+*.dll
+*.apk
+*.aab
+*.zip
+*.syso
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+venv/
+.gradle/
+.gradle-cache/
+
+# мусор и бэкапы
+*.log
+*.bak
+*.bak-*
+*_backup*
+_backup*
+backup-*
+.DS_Store
+Thumbs.db
+
+# Public-repo safety: never commit secrets or build artifacts
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.jks
+*.ovpn
+keystore.properties
+local.properties
+*.log
+*.status
+dist/
+build/
+node_modules/
+.gradle/
+.kotlin/
+appcheck/

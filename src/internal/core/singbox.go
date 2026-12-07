@@ -1,0 +1,492 @@
+package core
+
+import (
+	"encoding/json"
+	"fmt"
+	"net"
+	"strings"
+)
+
+// tunIfaceName — имя виртуального адаптера Wintun. Обычно JBVPN, но клиент
+// может выбрать другое: если в системе остался «призрачный» адаптер с тем же
+// именем (удалённое или отключённое устройство, которое netsh уже не видит),
+// Wintun на попытке создать JBVPN падает с ERROR_ALREADY_EXISTS — «Не удаётся
+// создать файл, если он уже существует». Переименование обходит эту ловушку
+// без правки реестра.
+var tunIfaceName = "JBVPN"
+
+// SetTunInterfaceName задаёт имя адаптера для последующих сборок конфига.
+func SetTunInterfaceName(name string) {
+	if n := strings.TrimSpace(name); n != "" {
+		tunIfaceName = n
+	}
+}
+
+// TunInterfaceName — имя адаптера, которое сейчас попадёт в конфиг.
+func TunInterfaceName() string { return tunIfaceName }
+
+// SplitConfig — раздельное туннелирование по приложениям.
+//
+// Xray-core не умеет правила по процессу, поэтому для этой функции клиент
+// запускает второе ядро — sing-box: он матчит соединение на процесс через
+// таблицы сокетов Windows и умеет отправлять выбранные приложения мимо
+// туннеля (или наоборот — только их в туннель).
+type SplitConfig struct {
+	Enabled bool `json:"enabled"`
+	// Mode: "exclude" — перечисленные приложения идут напрямую, остальные в VPN;
+	// "include" — в VPN идут только перечисленные.
+	Mode string `json:"mode"`
+	// Exes — полные пути к exe.
+	Exes []string `json:"exes"`
+	// BlockIPv6 — не выпускать IPv6 мимо туннеля.
+	BlockIPv6 bool `json:"block_ipv6"`
+	// KillSwitch — при обрыве туннеля блокировать трафик (strict_route).
+	KillSwitch bool `json:"kill_switch"`
+	// LanAccess — пускать трафик к локальной сети (принтеры, NAS). Выключено —
+	// приватные диапазоны блокируются, чтобы они не утекали в туннель.
+	LanAccess bool `json:"lan_access"`
+	// BypassRu — российские сайты идут напрямую, мимо узла.
+	BypassRu bool `json:"bypass_ru"`
+}
+
+// privateCIDRs — диапазоны локальной сети (RFC1918 + link-local).
+var privateCIDRs = []string{
+	"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+	"169.254.0.0/16", "127.0.0.0/8", "::1/128", "fc00::/7", "fe80::/10",
+}
+
+// Normalize приводит настройки к валидному виду.
+func (s *SplitConfig) Normalize() {
+	if s.Mode != "include" && s.Mode != "exclude" {
+		s.Mode = "exclude"
+	}
+	seen := make(map[string]bool, len(s.Exes))
+	out := s.Exes[:0]
+	for _, p := range s.Exes {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		key := strings.ToLower(p)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, p)
+	}
+	s.Exes = out
+}
+
+// Names возвращает имена exe (для правила process_name — на случай, когда
+// полный путь не совпал: программа запущена из другой папки).
+func (s *SplitConfig) names() []string {
+	res := make([]string, 0, len(s.Exes))
+	for _, p := range s.Exes {
+		i := strings.LastIndexAny(p, `\/`)
+		if i >= 0 && i+1 < len(p) {
+			res = append(res, p[i+1:])
+		}
+	}
+	return res
+}
+
+// BuildSingBox собирает конфиг sing-box: VLESS/Reality (+WS) и TUN/прокси
+// с правилами по процессам.
+func BuildSingBox(v *VLESS, mode, hostIP string, sp *SplitConfig) ([]byte, error) {
+	if v == nil {
+		return nil, fmt.Errorf("нет параметров сервера")
+	}
+	if sp == nil {
+		sp = &SplitConfig{}
+	}
+	sp.Normalize()
+
+	// --- исходящее соединение -------------------------------------------
+	tls := map[string]any{
+		"enabled":     true,
+		"server_name": v.SNI,
+		"utls": map[string]any{
+			"enabled":     true,
+			"fingerprint": fpOr(v.FP, "chrome"),
+		},
+	}
+	if v.Security == "reality" {
+		tls["reality"] = map[string]any{
+			"enabled":    true,
+			"public_key": v.PBK,
+			"short_id":   v.SID,
+		}
+	}
+	// Адрес узла: если он уже разрешён (hostIP), подставляем IP — иначе
+	// исходящий зависит от DNS-модуля, а DNS-модуль (DoH) идёт через этот же
+	// исходящий: получается замкнутый круг.
+	server := v.Host
+	if hostIP != "" && isIP(hostIP) {
+		server = hostIP
+	}
+	out := map[string]any{
+		"type":        "vless",
+		"tag":         "proxy",
+		"server":      server,
+		"server_port": v.Port,
+		"uuid":        v.UUID,
+		"tls":         tls,
+	}
+	if v.Flow != "" && v.Network == "tcp" {
+		out["flow"] = v.Flow
+	}
+	switch v.Network {
+	case "ws":
+		out["transport"] = map[string]any{
+			"type": "ws",
+			"path": wsPathOr(v.WSPath),
+			"headers": map[string]any{
+				"Host": wsHostOr(v.WSHost, v.SNI),
+			},
+		}
+	case "httpupgrade":
+		out["transport"] = map[string]any{
+			"type": "httpupgrade",
+			"path": wsPathOr(v.WSPath),
+			"host": wsHostOr(v.WSHost, v.SNI),
+		}
+	}
+	// Если хост — имя, sing-box разрешит его сам (через DNS-модуль или
+	// системный резолвер), IP-адрес подставляем как есть.
+	// Резолвер для имени узла — наш DNS-модуль (а не системный, который в РФ
+	// может быть подменён).
+	out["domain_resolver"] = "remote"
+
+	// --- DNS -------------------------------------------------------------
+	dns := buildSingBoxDNS(sp.BlockIPv6)
+
+	// --- правила маршрута -------------------------------------------------
+	// Сниффинг включаем правилом-действием (в sing-box 1.13 поля inbound
+	// sniff/domain_strategy убраны): по SNI/HTTP-хосту становится видно, куда
+	// идёт соединение, а значит работают доменные правила маршрута.
+	rules := []any{map[string]any{"action": "sniff"}}
+	// Служебное: локальные сети и сам узел — напрямую, иначе после
+	// auto_route трафик к серверу уйдёт в собственный туннель.
+	rules = append(rules, map[string]any{
+		"ip_cidr":  []string{"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"},
+		"outbound": "direct",
+	})
+	if hostIP != "" {
+		rules = append(rules, map[string]any{"ip_cidr": []string{hostIP + "/32"}, "outbound": "direct"})
+	}
+	if v.Host != "" && v.Host != hostIP && !isIP(v.Host) {
+		rules = append(rules, map[string]any{"domain": []string{v.Host}, "outbound": "direct"})
+	}
+	// Ядра обязаны ходить мимо правил: соединение самого Xray с узлом иначе
+	// попадёт в TUN, вернётся в socks этого же Xray — и получится петля.
+	rules = append(rules, map[string]any{
+		"process_name": []string{"xray.exe", "xray7.exe", "sing-box.exe"},
+		"outbound":     "direct",
+	})
+	if sp.Enabled && len(sp.Exes) > 0 {
+		target := "direct"
+		if sp.Mode == "include" {
+			target = "proxy"
+		}
+		rules = append(rules, map[string]any{"process_path": sp.Exes, "outbound": target})
+		rules = append(rules, map[string]any{"process_name": sp.names(), "outbound": target})
+	}
+	if sp.BypassRu {
+		rules = append(rules, map[string]any{
+			"domain_suffix": []string{".ru", ".su", ".рф", ".moscow", ".mos.ru"},
+			"outbound":      "direct",
+		})
+	}
+	// Перехват DNS — ДО reject частных сетей (см. комментарий в цепочном
+	// конфиге: адрес адаптера 172.19.0.1 лежит внутри 172.16.0.0/12).
+	rules = append(rules, map[string]any{"protocol": "dns", "action": "hijack-dns"})
+	if !sp.LanAccess {
+		rules = append(rules, map[string]any{"ip_cidr": privateCIDRs, "action": "reject"})
+	}
+	// Реклама и трекеры.
+	rules = append(rules, map[string]any{
+		"domain_keyword": []string{"doubleclick", "googlesyndication", "adservice"},
+		"action":         "reject",
+	})
+
+	finalOut := "proxy"
+	if sp.Enabled && sp.Mode == "include" {
+		finalOut = "direct"
+	}
+
+	// --- входящие ---------------------------------------------------------
+	var inbounds []any
+	if mode == ModeProxy {
+		inbounds = append(inbounds, map[string]any{
+			"type":        "mixed",
+			"tag":         "mixed-in",
+			"listen":      "127.0.0.1",
+			"listen_port": ProxyPort,
+		})
+	} else {
+		tun := map[string]any{
+			"type":           "tun",
+			"tag":            "tun-in",
+			"interface_name": tunIfaceName,
+			"address":        []string{TunGateway + "/30"},
+			"mtu":            1500,
+			"auto_route":     true,
+			"strict_route":   sp.KillSwitch,
+			"stack":          "system",
+		}
+		if !sp.BlockIPv6 {
+			tun["address"] = []string{TunGateway + "/30", "fdfe:dcba:9876::1/126"}
+		}
+		inbounds = append(inbounds, tun)
+		// Локальный mixed-порт (только петля): по нему клиент понимает, что
+		// ядро поднялось, и им же могут пользоваться приложения, которые
+		// умеют socks/http — независимо от режима TUN.
+		inbounds = append(inbounds, map[string]any{
+			"type":        "mixed",
+			"tag":         "mixed-in",
+			"listen":      "127.0.0.1",
+			"listen_port": SocksPort,
+		})
+	}
+
+	cfg := map[string]any{
+		"log":      map[string]any{"level": "warn", "timestamp": true},
+		"dns":      dns,
+		"inbounds": inbounds,
+		"outbounds": []any{
+			out,
+			map[string]any{"type": "direct", "tag": "direct"},
+			map[string]any{"type": "block", "tag": "block"},
+		},
+		"route": map[string]any{
+			"rules":                   rules,
+			"final":                   finalOut,
+			"auto_detect_interface":   true,
+			"default_domain_resolver": map[string]any{"server": "remote"},
+		},
+		// Статистика для счётчика скорости: локальный HTTP-интерфейс, наружу
+		// не выходит (слушает 127.0.0.1, доступ по секрету).
+		"experimental": map[string]any{
+			"clash_api": map[string]any{
+				"external_controller": fmt.Sprintf("127.0.0.1:%d", ClashPort),
+				"secret":              "jbvpn",
+			},
+		},
+	}
+	return json.MarshalIndent(cfg, "", "  ")
+}
+
+// SBMixedPort — локальный порт sing-box (mixed). Отдельный от Xray, чтобы
+// ядра не конфликтовали: по нему клиент понимает, что sing-box поднялся.
+const SBMixedPort = 10819
+
+// BuildSingBoxChained собирает конфиг sing-box, который НЕ несёт транспорт
+// сам: исходящий трафик он отдаёт локальному Xray (SOCKS 127.0.0.1:SocksPort).
+//
+// Почему так: транспорт (VLESS+Reality/WS, XTLS-Vision) отлажен в Xray и
+// работает на всех наших узлах, а исполняемые файлы REALITY в sing-box на
+// текущих узлах не проходят проверку. Разделение ролей надёжнее: Xray —
+// транспорт, sing-box — перехват TUN и правила по процессам.
+func BuildSingBoxChained(mode string, sp *SplitConfig) ([]byte, error) {
+	return BuildSingBoxChainedStack(mode, sp, "system")
+}
+
+// BuildSingBoxChainedStack — то же, но с выбором стека TUN:
+//
+//	system — сетевой стек ядра Windows: меньше памяти, но чужие драйверы
+//	         (антивирусы, VPN-фильтры) иногда ломают разбор пакетов;
+//	gvisor — пользовательский стек: чуть дороже по CPU, зато стабильнее и
+//	         быстрее на 1.12+ (рекомендация разработчика sing-box).
+//
+// Клиент сначала пробует system и, если ядро упало/не подняло адаптер,
+// сам перезапускается на gvisor.
+func BuildSingBoxChainedStack(mode string, sp *SplitConfig, stack string) ([]byte, error) {
+	if sp == nil {
+		sp = &SplitConfig{}
+	}
+	sp.Normalize()
+
+	proxy := map[string]any{
+		"type":        "socks",
+		"tag":         "proxy",
+		"server":      "127.0.0.1",
+		"server_port": SocksPort,
+		"version":     "5",
+		// Требование sing-box 1.14: у исходящего должен быть задан резолвер,
+		// даже если адрес — 127.0.0.1. Берём локальный (nl.jbvpn.ru — имя
+		// транспорта, его резолвит уже Xray).
+		"domain_resolver": "remote",
+	}
+
+	dns := buildSingBoxDNS(sp.BlockIPv6)
+
+	rules := []any{map[string]any{"action": "sniff"}}
+	// Ядра обязаны ходить мимо правил разделения: соединение самого Xray с
+	// узлом иначе попадёт в TUN, вернётся в socks этого же Xray — петля.
+	rules = append(rules, map[string]any{
+		"process_name": []string{"xray.exe", "xray7.exe", "sing-box.exe"},
+		"outbound":     "direct",
+	})
+	if sp.BlockIPv6 {
+		// Не выпускаем IPv6 наружу: иначе часть соединений уходит мимо
+		// туннеля и «разделение» перестаёт быть предсказуемым.
+		rules = append(rules, map[string]any{"ip_version": 6, "action": "reject"})
+	}
+	if sp.Enabled && len(sp.Exes) > 0 {
+		target := "direct"
+		if sp.Mode == "include" {
+			target = "proxy"
+		}
+		rules = append(rules, map[string]any{"process_path": sp.Exes, "outbound": target})
+		rules = append(rules, map[string]any{"process_name": sp.names(), "outbound": target})
+		// DNS исключённых приложений резолвим системно, а не через узел:
+		// иначе видно, какие имена они спрашивают.
+		rules = append(rules, map[string]any{
+			"protocol": "dns", "process_name": sp.names(),
+			"action": "route", "outbound": "direct",
+		})
+	}
+	if sp.BypassRu {
+		// Российские сайты — напрямую, мимо узла: быстрее и не тратит канал.
+		rules = append(rules, map[string]any{
+			"domain_suffix": []string{".ru", ".su", ".рф", ".moscow", ".mos.ru"},
+			"outbound":      "direct",
+		})
+	}
+	// Перехват DNS обязан стоять ДО reject частных сетей: Windows шлёт запросы
+	// на адрес самого адаптера (172.19.0.1), а он попадает в 172.16.0.0/12.
+	// Пока правило reject было выше, все DNS-запросы в TUN-режиме отбивались:
+	// туннель «поднят», а интернета нет (в Mixed спасал системный прокси).
+	rules = append(rules, map[string]any{"protocol": "dns", "action": "hijack-dns"})
+	if !sp.LanAccess {
+		// «Доступ к локальной сети» выключен: к принтерам и NAS не ходим.
+		rules = append(rules, map[string]any{"ip_cidr": privateCIDRs, "action": "reject"})
+	}
+	// Реклама и трекеры.
+	rules = append(rules, map[string]any{
+		"domain_keyword": []string{"doubleclick", "googlesyndication", "adservice"},
+		"action":         "reject",
+	})
+
+	finalOut := "proxy"
+	if sp.Enabled && sp.Mode == "include" {
+		finalOut = "direct"
+	}
+
+	var inbounds []any
+	if mode == ModeProxy {
+		inbounds = append(inbounds, map[string]any{
+			"type": "mixed", "tag": "mixed-in",
+			"listen": "127.0.0.1", "listen_port": SBMixedPort,
+		})
+	} else {
+		tun := map[string]any{
+			"type":           "tun",
+			"tag":            "tun-in",
+			"interface_name": tunIfaceName,
+			"address":        []string{TunGateway + "/30"},
+			"mtu":            1500,
+			"auto_route":     true,
+			"strict_route":   sp.KillSwitch,
+			"stack":          stack,
+		}
+		if !sp.BlockIPv6 {
+			tun["address"] = []string{TunGateway + "/30", "fdfe:dcba:9876::1/126"}
+		}
+		inbounds = append(inbounds, tun, map[string]any{
+			"type": "mixed", "tag": "mixed-in",
+			"listen": "127.0.0.1", "listen_port": SBMixedPort,
+		})
+	}
+
+	cfg := map[string]any{
+		"log":      map[string]any{"level": "warn", "timestamp": true},
+		"dns":      dns,
+		"inbounds": inbounds,
+		"outbounds": []any{
+			proxy,
+			map[string]any{"type": "direct", "tag": "direct"},
+		},
+		"route": map[string]any{
+			"rules":                   rules,
+			"final":                   finalOut,
+			"auto_detect_interface":   true,
+			"default_domain_resolver": map[string]any{"server": "remote"},
+		},
+		"experimental": map[string]any{
+			"clash_api": map[string]any{
+				"external_controller": fmt.Sprintf("127.0.0.1:%d", ClashPort),
+				"secret":              "jbvpn",
+			},
+		},
+	}
+	return json.MarshalIndent(cfg, "", "  ")
+}
+
+// ClashPort — локальный API статистики sing-box (только 127.0.0.1).
+const ClashPort = 19090
+
+func fpOr(v, def string) string {
+	if strings.TrimSpace(v) == "" {
+		return def
+	}
+	return v
+}
+
+func wsPathOr(p string) string {
+	if strings.TrimSpace(p) == "" {
+		return "/"
+	}
+	return p
+}
+
+func wsHostOr(h, def string) string {
+	if strings.TrimSpace(h) == "" {
+		return def
+	}
+	return h
+}
+
+// TunGateway — адрес шлюза виртуального адаптера (тот же, что у Xray-режима).
+const TunGateway = "172.19.0.1"
+
+// buildDNS собирает DNS-модуль sing-box.
+//
+// Раньше здесь стояли обычные UDP-резолверы 77.88.8.8 и 1.1.1.1. В России
+// открытый udp/53 до них режется и подменяется провайдером: в журнале 1.9.8
+// sing-box пачками писал «dns: exchange failed … context deadline exceeded»
+// по любому имени, а следом «lookup …: context deadline exceeded» уже у
+// прямого исходящего. Снаружи это выглядело как мёртвый туннель, хотя сам
+// туннель был поднят: без DNS не работала даже проверка связи.
+//
+// Теперь резолвим по DoH через сам туннель (detour proxy): TCP/443 до узла
+// уже открыт, ответы идут в шифрованном виде, и DNS не зависит ни от
+// провайдерского резолвера, ни от таблицы маршрутов на машине.
+func buildSingBoxDNS(blockIPv6 bool) map[string]any {
+	strategy := "prefer_ipv4"
+	if blockIPv6 {
+		strategy = "ipv4_only"
+	}
+	return map[string]any{
+		"servers": []any{
+			map[string]any{
+				"type":        "https",
+				"tag":         "remote",
+				"server":      "1.1.1.1",
+				"server_port": 443,
+				"path":        "/dns-query",
+				"tls": map[string]any{
+					"enabled":     true,
+					"server_name": "cloudflare-dns.com",
+				},
+				"detour": "proxy",
+			},
+		},
+		"final":    "remote",
+		"strategy": strategy,
+	}
+}
+
+func isIP(s string) bool {
+	return net.ParseIP(s) != nil
+}
