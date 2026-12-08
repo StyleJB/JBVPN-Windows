@@ -444,10 +444,7 @@ func (h *NightHero) orb(side int, on, busy, hot, down bool, pulse float64) *walk
 	}
 	h.mu.Unlock()
 
-	img := powerart.Orb(powerart.OrbOpts{
-		W: side, H: side, On: on, Busy: busy, Hover: hot, Pressed: down,
-		Pulse: float64(q) / 20, Scale: uiScale,
-	})
+	img := powerart.Shield(shieldPNG, side, on, hot, down, float64(q)/20, uiScale)
 	bm, err := walk.NewBitmapFromImage(img)
 	if err != nil {
 		return nil

@@ -12,12 +12,12 @@
     "Comments": "Быстрый и приватный VPN",
     "CompanyName": "JB VPN",
     "FileDescription": "JB VPN",
-    "FileVersion": "1.11.21",
+    "FileVersion": "1.11.22",
     "InternalName": "JBVPN",
     "LegalCopyright": "© JB VPN",
     "OriginalFilename": "JBVPN.exe",
     "ProductName": "JB VPN",
-    "ProductVersion": "1.11.21"
+    "ProductVersion": "1.11.22"
   },
   "VarFileInfo": {
     "Translation": { "LangID": "0419", "CharsetID": "04B0" }
