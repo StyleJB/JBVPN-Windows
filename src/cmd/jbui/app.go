@@ -23,11 +23,11 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-const appVersion = "1.11.21"
+const appVersion = "1.11.22"
 
 // appBuild — дата сборки для окна «О программе» (одна строка, чтобы
 // обновлять её вместе с версией, а не искать по разметке).
-const appBuild = "06.12.2026"
+const appBuild = "08.12.2026"
 
 // State — то, что рисует главный экран.
 type State struct {

@@ -6,10 +6,10 @@ JB VPN для Windows: клиент на Go + walk, сборка установ�
 
 ## Актуальная версия
 
-**1.11.21** — 06.12.2026
+**1.11.22** — 08.12.2026
 
-- Установщик: `JBVPN-Setup-1.11.21.exe` — единственный установочный файл
-- SHA-256 установщика: `0997ff6efacfaaa5844303b74576f0a43fc1d0360399ba0ceb5a2a675d9f4fe9`
+- Установщик: `JBVPN-Setup-1.11.22.exe` — единственный установочный файл
+- SHA-256 установщика: `96958af918cbfd5e31127194086fce1042a9a101830cd835026ff9708eb72a8e`
 
 Скачать: [последний релиз](https://github.com/StyleJB/JBVPN-Windows/releases/latest) или [jbvpn.ru/download.html](https://jbvpn.ru/download.html).
 
@@ -18,8 +18,9 @@ JB VPN для Windows: клиент на Go + walk, сборка установ�
 - `src` — исходники клиента и ядра
 - `ui` — интерфейс
 - `installer` — NSIS-сборка
-- `release-1.11.21.md` — описание текущего релиза
-- `release-1.11.20.md`, `release-1.11.19.md` — предыдущие релизы
+- `release-1.11.22.md` — описание текущего релиза
+- `release-1.11.21.md`, `release-1.11.20.md`, `release-1.11.19.md` — предыдущие релизы
+- `docs/BRAND-ANIMATION.md` — официальный стиль щита и анимации
 
 ## Сборка
 
