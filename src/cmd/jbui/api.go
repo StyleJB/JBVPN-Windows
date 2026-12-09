@@ -12,7 +12,14 @@ import (
 )
 
 // Тот же control-plane, что у основного клиента, Android и кабинета.
+// Порядок: основной .ru, затем независимые .online и art.jbvpn.ru.
 const apiBase = "https://jbvpn.ru/app/v1"
+
+var apiBases = []string{
+	apiBase,
+	"https://jbvpn.online/app/v1",
+	"https://art.jbvpn.ru/app/v1",
+}
 
 type Account struct {
 	ID    string `json:"id"`
@@ -151,34 +158,56 @@ func (a *API) call(method, path string, auth bool) (map[string]json.RawMessage, 
 }
 
 func (a *API) do(method, path string, body any, auth bool) (map[string]json.RawMessage, error) {
-	var rdr io.Reader
+	var bodyBytes []byte
 	if body != nil {
 		raw, err := json.Marshal(body)
 		if err != nil {
 			return nil, err
 		}
-		rdr = strings.NewReader(string(raw))
+		bodyBytes = raw
 	}
-	req, err := http.NewRequest(method, apiBase+path, rdr)
-	if err != nil {
-		return nil, err
+
+	var resp *http.Response
+	var lastErr error
+	for _, base := range apiBases {
+		var rdr io.Reader
+		if bodyBytes != nil {
+			rdr = strings.NewReader(string(bodyBytes))
+		}
+		req, err := http.NewRequest(method, base+path, rdr)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", "JBVpn-Windows/"+appVersion)
+		req.Header.Set("Accept", "application/json")
+		if a.fp != "" {
+			// Без этого /config отдавал ключ первого слота аккаунта, и Windows
+			// с Android подключались одним UUID. Заголовок выбирает ключ этого ПК.
+			req.Header.Set("X-JB-Device-FP", a.fp)
+		}
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if auth && a.token != "" {
+			req.Header.Set("Authorization", "Bearer "+a.token)
+		}
+		resp, err = a.http.Do(req)
+		if err != nil {
+			lastErr = err
+			resp = nil
+			continue
+		}
+		if resp.StatusCode >= 500 {
+			code := resp.StatusCode
+			resp.Body.Close()
+			resp = nil
+			lastErr = fmt.Errorf("HTTP %d", code)
+			continue
+		}
+		break
 	}
-	req.Header.Set("User-Agent", "JBVpn-Windows/"+appVersion)
-	req.Header.Set("Accept", "application/json")
-	if a.fp != "" {
-		// Без этого /config отдавал ключ первого слота аккаунта, и Windows
-		// с Android подключались одним UUID. Заголовок выбирает ключ этого ПК.
-		req.Header.Set("X-JB-Device-FP", a.fp)
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if auth && a.token != "" {
-		req.Header.Set("Authorization", "Bearer "+a.token)
-	}
-	resp, err := a.http.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("нет связи с сервером (%v)", err)
+	if resp == nil {
+		return nil, fmt.Errorf("нет связи с сервером (%v)", lastErr)
 	}
 	defer resp.Body.Close()
 

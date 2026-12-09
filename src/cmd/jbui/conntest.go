@@ -99,11 +99,19 @@ var ctTargets = []ctTarget{
 		down:  "https://jbvpn.ru/speedtest/10mb.bin",
 		up:    "https://jbvpn.ru/speedtest/up.php",
 	},
+	{
+		label: "jbvpn.online",
+		ping:  "https://jbvpn.online/speedtest/ping.txt",
+		down:  "https://jbvpn.online/speedtest/10mb.bin",
+		up:    "https://jbvpn.online/speedtest/up.php",
+	},
 }
 
 // контрольные адреса «трафик вообще куда-то идёт»
 var ctProbeURLs = []string{
 	"https://jbvpn.ru/generate_204",
+	"https://jbvpn.online/generate_204",
+	"https://art.jbvpn.ru/generate_204",
 	"https://www.gstatic.com/generate_204",
 	"https://connectivitycheck.gstatic.com/generate_204",
 }
@@ -114,6 +122,7 @@ var ctIPURLs = []string{
 	"https://ifconfig.me/ip",
 	"https://1.1.1.1/cdn-cgi/trace",
 	"https://jbvpn.ru/generate_204",
+	"https://jbvpn.online/generate_204",
 }
 
 var (

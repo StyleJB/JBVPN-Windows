@@ -23,11 +23,11 @@ import (
 	"jbvpn/win/internal/core"
 )
 
-const appVersion = "1.9.14"
+const appVersion = "1.11.23"
 
 // cabinetURL — личный кабинет на сайте. Путь /account отдаёт 404:
-// рабочая страница — /cabinet.
-const cabinetURL = "https://jbvpn.ru/cabinet"
+// рабочая страница — /cabinet.html на независимом .online.
+const cabinetURL = "https://jbvpn.online/cabinet.html"
 
 type App struct {
 	mw   *walk.MainWindow
