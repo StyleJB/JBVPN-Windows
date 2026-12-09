@@ -1035,6 +1035,8 @@ func (a *App) CheckUpdate() string {
 var latestFallbacks = []string{
 	"https://jbvpn.ru/download/latest.json",
 	"https://www.jbvpn.ru/download/latest.json",
+	"https://jbvpn.online/download/latest.json",
+	"https://art.jbvpn.ru/download/latest.json",
 }
 
 // autoUpdateCheck — «тихая» проверка обновлений при старте. Настройка
@@ -1547,5 +1549,5 @@ func (a *App) ClearAccessKey() error {
 
 // OpenCabinet открывает личный кабинет на сайте в браузере.
 func (a *App) OpenCabinet() error {
-	return openPath("https://jbvpn.ru/cabinet")
+	return openPath("https://jbvpn.online/cabinet.html")
 }

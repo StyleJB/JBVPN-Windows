@@ -12,8 +12,16 @@ import (
 	"time"
 )
 
-// Базовый адрес control-plane. Тот же backend, что у Android-приложения и кабинета.
+// Базовые адреса control-plane. Тот же backend, что у Android-приложения и кабинета.
+// Порядок: основной .ru, затем независимые .online и art.jbvpn.ru — если один
+// домен или его IP недоступен, клиент пробует следующий.
 const apiBase = "https://jbvpn.ru/app/v1"
+
+var apiBases = []string{
+	apiBase,
+	"https://jbvpn.online/app/v1",
+	"https://art.jbvpn.ru/app/v1",
+}
 
 type APIError struct {
 	Code   string
@@ -178,36 +186,58 @@ func NewAPI() *API {
 }
 
 func (a *API) call(method, path string, body any, auth bool) (map[string]json.RawMessage, error) {
-	var rdr io.Reader
+	var bodyBytes []byte
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
 			return nil, err
 		}
-		rdr = bytes.NewReader(b)
-	}
-	req, err := http.NewRequest(method, apiBase+path, rdr)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "JBVpn-Windows/"+appVersion)
-	req.Header.Set("Accept", "application/json")
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json; charset=utf-8")
-	}
-	if auth && a.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+a.Token)
-	}
-	if a.FP != "" {
-		req.Header.Set("X-JB-Device-FP", a.FP)
+		bodyBytes = b
 	}
 
-	resp, err := a.http.Do(req)
-	if err != nil {
-		// Причину пишем в текст ошибки: по одному «нет связи с сервером»
-		// невозможно понять, это нет DNS, отвалился TLS или трафик уводит
-		// оставшийся адаптер JBVPN (ровно этот случай был в 1.9.11).
-		return nil, fmt.Errorf("нет связи с сервером (%v)", err)
+	var resp *http.Response
+	var lastErr error
+	for _, base := range apiBases {
+		var rdr io.Reader
+		if bodyBytes != nil {
+			rdr = bytes.NewReader(bodyBytes)
+		}
+		req, err := http.NewRequest(method, base+path, rdr)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", "JBVpn-Windows/"+appVersion)
+		req.Header.Set("Accept", "application/json")
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json; charset=utf-8")
+		}
+		if auth && a.Token != "" {
+			req.Header.Set("Authorization", "Bearer "+a.Token)
+		}
+		if a.FP != "" {
+			req.Header.Set("X-JB-Device-FP", a.FP)
+		}
+
+		resp, err = a.http.Do(req)
+		if err != nil {
+			// Причину пишем в текст ошибки: по одному «нет связи с сервером»
+			// невозможно понять, это нет DNS, отвалился TLS или трафик уводит
+			// оставшийся адаптер JBVPN (ровно этот случай был в 1.9.11).
+			lastErr = err
+			resp = nil
+			continue
+		}
+		if resp.StatusCode >= 500 {
+			code := resp.StatusCode
+			resp.Body.Close()
+			resp = nil
+			lastErr = fmt.Errorf("HTTP %d", code)
+			continue
+		}
+		break
+	}
+	if resp == nil {
+		return nil, fmt.Errorf("нет связи с сервером (%v)", lastErr)
 	}
 	defer resp.Body.Close()
 
