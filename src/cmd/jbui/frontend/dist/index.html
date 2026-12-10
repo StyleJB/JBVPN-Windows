@@ -430,24 +430,6 @@ body.light .dev-btn{background:rgba(214,69,69,.06)}
 .onb-step span{display:block;font-size:10.5px;line-height:1.45;color:var(--faint);margin-top:2px}
 .onb-note{padding:9px 11px;border-radius:9px;background:rgba(255,182,72,.07);border:1px solid rgba(255,182,72,.2);color:#E8C48E;font-size:10px;line-height:1.5;margin-bottom:12px}
 #onb-start{width:100%;margin-top:2px}
-
-/* --- Официальный щит JB VPN вместо круглого orb --- */
-.orb-wrap{width:196px;height:196px;border-radius:46px;overflow:visible;margin-top:8px}
-.orb-wrap:hover{transform:scale(1.02)}
-.orb-wrap:focus-visible{outline:2px solid rgba(0,229,255,.62);outline-offset:7px;border-radius:46px}
-.orb-wrap .ring{display:none}
-.orb-wrap .orb{width:168px;height:168px;border-radius:40px;overflow:hidden;background:linear-gradient(180deg,#0B0820,#03020A);border:1px solid rgba(110,139,255,.28);box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 18px 48px rgba(0,0,0,.5);transition:box-shadow .35s,border-color .35s}
-.orb-wrap .orb-img{position:absolute;inset:12px;width:calc(100% - 24px);height:calc(100% - 24px);object-fit:contain;z-index:2;filter:brightness(.56) saturate(.55);transition:filter .35s,transform .25s}
-.orb-wrap:hover .orb-img{transform:scale(1.02)}
-.orb-wrap .orb-pulse{position:absolute;inset:-2px;border-radius:42px;border:1px solid rgba(0,229,255,.30);box-shadow:0 0 22px rgba(0,229,255,.18),inset 0 0 22px rgba(157,0,255,.10);opacity:.35;pointer-events:none}
-body.on .orb-wrap .orb{border-color:rgba(0,229,255,.6);box-shadow:0 0 0 1px rgba(0,229,255,.2),0 0 34px rgba(0,229,255,.28),inset 0 1px 0 rgba(255,255,255,.1)}
-body.on .orb-wrap .orb-img{filter:brightness(1.18) saturate(1.22) drop-shadow(0 0 22px rgba(0,229,255,.48))}
-body.on .orb-wrap .orb-pulse{opacity:1;animation:shieldPulse 3.8s ease-in-out infinite}
-body.connecting .orb-wrap .orb{border-color:rgba(255,210,138,.65);box-shadow:0 0 28px rgba(255,210,138,.2)}
-body.connecting .orb-wrap .orb-img{filter:brightness(.95) saturate(1.1) drop-shadow(0 0 18px rgba(255,210,138,.3))}
-body.err .orb-wrap .orb{border-color:rgba(255,92,122,.55);box-shadow:0 0 22px rgba(255,92,122,.18)}
-@keyframes shieldPulse{0%,100%{opacity:.38;transform:scale(.98)}50%{opacity:.9;transform:scale(1.015)}}
-@media (prefers-reduced-motion:reduce){.orb-wrap .orb-pulse{animation:none!important;opacity:.5}}
 </style>
 </head>
 <body class="on">
@@ -500,7 +482,9 @@ body.err .orb-wrap .orb{border-color:rgba(255,92,122,.55);box-shadow:0 0 22px rg
             <div class="orb-wrap" id="orbWrap" role="button" tabindex="0" aria-label="Подключить или отключить VPN">
               <div class="ring"></div>
               <div class="orb">
-                <img class="orb-img" src="assets/shield.png" alt="">
+                <div class="glow"></div>
+                <div class="orb-grid"></div>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 3l7 3v6c0 4.2-2.9 7.6-7 9-4.1-1.4-7-4.8-7-9V6l7-3z"/><path d="M9.2 12.1l2 2 3.6-3.9"/></svg>
                 <span class="orb-pulse"></span>
               </div>
             </div>
