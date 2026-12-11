@@ -249,7 +249,7 @@ func (e *engine) startChain(v *core.VLESS, hostIP string, sp *core.SplitConfig, 
 	for _, stack := range stacks {
 		iface := core.TunInterfaceName()
 		for try := 0; ; try++ {
-			cfg, err := core.BuildSingBoxChainedStack(sbMode, sp, stack)
+			cfg, err := core.BuildSingBoxChainedStack(sbMode, sp, stack, hostIP, v.Host)
 			if err != nil {
 				return fmt.Errorf("не удалось собрать конфиг туннеля: %w", err)
 			}

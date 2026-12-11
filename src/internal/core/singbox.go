@@ -234,6 +234,12 @@ func BuildSingBox(v *VLESS, mode, hostIP string, sp *SplitConfig) ([]byte, error
 			"strict_route":   sp.KillSwitch,
 			"stack":          "system",
 		}
+		if hostIP != "" && isIP(hostIP) {
+			// IP узла исключаем из маршрутов TUN: иначе соединение Xray
+			// к серверу уходит в собственный туннель и возвращается в его
+			// же socks — туннель поднят, а трафика нет.
+			tun["route_exclude_address"] = []string{hostIP + "/32"}
+		}
 		if !sp.BlockIPv6 {
 			tun["address"] = []string{TunGateway + "/30", "fdfe:dcba:9876::1/126"}
 		}
@@ -288,7 +294,7 @@ const SBMixedPort = 10819
 // текущих узлах не проходят проверку. Разделение ролей надёжнее: Xray —
 // транспорт, sing-box — перехват TUN и правила по процессам.
 func BuildSingBoxChained(mode string, sp *SplitConfig) ([]byte, error) {
-	return BuildSingBoxChainedStack(mode, sp, "system")
+	return BuildSingBoxChainedStack(mode, sp, "system", "", "")
 }
 
 // BuildSingBoxChainedStack — то же, но с выбором стека TUN:
@@ -300,7 +306,7 @@ func BuildSingBoxChained(mode string, sp *SplitConfig) ([]byte, error) {
 //
 // Клиент сначала пробует system и, если ядро упало/не подняло адаптер,
 // сам перезапускается на gvisor.
-func BuildSingBoxChainedStack(mode string, sp *SplitConfig, stack string) ([]byte, error) {
+func BuildSingBoxChainedStack(mode string, sp *SplitConfig, stack, hostIP, host string) ([]byte, error) {
 	if sp == nil {
 		sp = &SplitConfig{}
 	}
@@ -327,6 +333,22 @@ func BuildSingBoxChainedStack(mode string, sp *SplitConfig, stack string) ([]byt
 		"process_name": []string{"xray.exe", "xray7.exe", "sing-box.exe"},
 		"outbound":     "direct",
 	})
+	// Трафик к самому узлу обязан идти напрямую. В TUN пакет приходит из
+	// адаптера, а не из локального сокета, поэтому process_name уже не
+	// срабатывает: без этого правила соединение xray→узел уходит в proxy,
+	// возвращается в его же socks — и туннель «поднят», а трафика нет.
+	if hostIP != "" {
+		rules = append(rules, map[string]any{
+			"ip_cidr":  []string{hostIP + "/32"},
+			"outbound": "direct",
+		})
+	}
+	if host != "" && host != hostIP && !isIP(host) {
+		rules = append(rules, map[string]any{
+			"domain":   []string{host},
+			"outbound": "direct",
+		})
+	}
 	if sp.BlockIPv6 {
 		// Не выпускаем IPv6 наружу: иначе часть соединений уходит мимо
 		// туннеля и «разделение» перестаёт быть предсказуемым.
@@ -389,6 +411,11 @@ func BuildSingBoxChainedStack(mode string, sp *SplitConfig, stack string) ([]byt
 			"auto_route":     true,
 			"strict_route":   sp.KillSwitch,
 			"stack":          stack,
+		}
+		if hostIP != "" && isIP(hostIP) {
+			// См. BuildSingBox: исключаем IP узла из маршрутов TUN, иначе
+			// Xray→узел заворачивается в собственный туннель.
+			tun["route_exclude_address"] = []string{hostIP + "/32"}
 		}
 		if !sp.BlockIPv6 {
 			tun["address"] = []string{TunGateway + "/30", "fdfe:dcba:9876::1/126"}

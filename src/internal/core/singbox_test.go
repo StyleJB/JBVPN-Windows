@@ -74,7 +74,7 @@ func TestSingBoxTunInterfaceNameIsConfigurable(t *testing.T) {
 
 	SetTunInterfaceName("JBVPN4")
 	for _, mode := range []string{ModeTun} {
-		data, err := BuildSingBoxChainedStack(mode, &SplitConfig{}, "gvisor")
+		data, err := BuildSingBoxChainedStack(mode, &SplitConfig{}, "gvisor", "", "")
 		if err != nil {
 			t.Fatalf("build %s: %v", mode, err)
 		}
