@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,7 +25,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-const appVersion = "1.11.26"
+const appVersion = "1.11.27"
 
 // appBuild — дата сборки для окна «О программе» (одна строка, чтобы
 // обновлять её вместе с версией, а не искать по разметке).
@@ -338,7 +340,7 @@ func (a *App) reload() error {
 			a.mu.Lock()
 			a.state.HasSession = true
 			a.state.HasKey = false
-			a.state.LastError = "Все слоты тарифа заняты — освободите устройство в кабинете"
+			a.state.LastError = "Нет свободного слота для устройства. Отвяжите любое устройство в личном кабинете → «Устройства» и подключитесь снова."
 			a.mu.Unlock()
 			a.pushState()
 			return nil
@@ -569,8 +571,12 @@ func (a *App) connectGuarded(guard int) error {
 	seq := a.stopSeq
 	node := a.currentNodeLocked()
 	if node == nil || a.pickLinkLocked(node.ID) == "" {
+		last := strings.TrimSpace(a.state.LastError)
 		hasSession := a.state.HasSession
 		a.mu.Unlock()
+		if last != "" {
+			return errors.New(last)
+		}
 		if !hasSession {
 			return errors.New("нужен вход в кабинет или ключ доступа — нажмите «Войти»")
 		}
@@ -1029,18 +1035,201 @@ type latestInfo struct {
 // CheckUpdate сверяет версию с latest.json на сайте и возвращает текст для
 // интерфейса. Сеть недоступна — тоже текст, без паники.
 func (a *App) CheckUpdate() string {
+	return fmt.Sprint(a.CheckUpdateInfo()["message"])
+}
+
+// CheckUpdateInfo — машинночитаемый ответ для кнопки «Проверить обновления».
+// Если версия новее, интерфейс сам откроет страницу загрузки.
+func (a *App) CheckUpdateInfo() map[string]any {
 	li, err := a.fetchLatest()
 	if err != nil {
-		return "Не удалось проверить обновления: " + netErrText(err) + "."
+		return map[string]any{
+			"ok":      false,
+			"current": appVersion,
+			"message": "Не удалось проверить обновления: " + netErrText(err) + ".",
+		}
 	}
-	if cmpVersion(li.Version, appVersion) <= 0 {
-		return "У вас последняя версия " + appVersion + "."
+	newer := cmpVersion(li.Version, appVersion) > 0
+	msg := "У вас последняя версия " + appVersion + "."
+	if newer {
+		msg = "Доступна версия " + li.Version + " — открываю страницу загрузки."
+		if li.Notes != "" {
+			msg += " " + li.Notes
+		}
 	}
-	msg := "Доступна версия " + li.Version + " — скачать на jbvpn.ru/download"
-	if li.Notes != "" {
-		msg += ". " + li.Notes
+	return map[string]any{
+		"ok":      true,
+		"current": appVersion,
+		"version": li.Version,
+		"newer":   newer,
+		"url":     "https://jbvpn.ru/download.html",
+		"notes":   li.Notes,
+		"message": msg,
 	}
-	return msg
+}
+
+// OpenURL открывает ссылку в системном браузере.
+func (a *App) OpenURL(raw string) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return errors.New("пустой адрес")
+	}
+	if a.ctx == nil {
+		return errors.New("окно ещё не готово")
+	}
+	runtime.BrowserOpenURL(a.ctx, raw)
+	return nil
+}
+
+func (a *App) OpenSupport() {
+	_ = a.OpenURL("https://t.me/VPN_JB_bot?start=support")
+}
+
+func (a *App) OpenSupportEmail() {
+	_ = a.OpenURL("mailto:support@jbvpn.ru?subject=" +
+		url.QueryEscape("JB VPN: диагностика подключения") +
+		"&body=" + url.QueryEscape("Опишите проблему и приложите файл диагностики, который сохранил клиент."))
+}
+
+func (a *App) OpenDownload() {
+	_ = a.OpenURL("https://jbvpn.ru/download.html")
+}
+
+// Diagnostics собирает понятный отчёт: версия, аккаунт, режим, узел, ошибка,
+// состояние ядер/TUN/портов и хвост лога без UUID/секретов.
+func (a *App) Diagnostics() string {
+	a.mu.Lock()
+	st := a.state
+	nodes := append([]Node(nil), a.nodes...)
+	email := st.Email
+	splitMode, _ := a.settings["splitMode"].(string)
+	selected := len(a.selectedAppsLocked())
+	a.mu.Unlock()
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "JB VPN Windows — диагностика\n")
+	fmt.Fprintf(&b, "Время: %s\n", time.Now().Format("2006-01-02 15:04:05"))
+	fmt.Fprintf(&b, "Версия: %s (%s), x64\n", appVersion, appBuild)
+	if out, err := runHiddenC("cmd", "/c", "ver"); err == nil {
+		if line := strings.TrimSpace(out); line != "" {
+			fmt.Fprintf(&b, "Windows: %s\n", line)
+		}
+	}
+	fmt.Fprintf(&b, "Аккаунт: %s\n", email)
+	fmt.Fprintf(&b, "Тариф: %s, до %s\n", st.Plan, st.Expires)
+	fmt.Fprintf(&b, "Режим: %s, узел: %s (%s)\n", st.Mode, st.NodeName, st.NodeID)
+	fmt.Fprintf(&b, "Состояние: connected=%v connecting=%v hasSession=%v hasKey=%v\n",
+		st.Connected, st.Connecting, st.HasSession, st.HasKey)
+	if st.LastError != "" {
+		fmt.Fprintf(&b, "Последняя ошибка: %s\n", st.LastError)
+	}
+	fmt.Fprintf(&b, "Узлов: %d\n", len(nodes))
+	for _, n := range nodes {
+		fmt.Fprintf(&b, "  - %s (%s) %s:%d ping=%d\n", n.Name, n.ID, n.Host, n.Port, n.Ping)
+	}
+	fmt.Fprintf(&b, "Раздельный туннель: режим=%s, приложений=%d\n", splitMode, selected)
+
+	fmt.Fprintf(&b, "xray.exe: %v\n", processAlive("xray.exe"))
+	fmt.Fprintf(&b, "sing-box.exe: %v\n", processAlive("sing-box.exe"))
+	if iface := a.engine.tunIface(); iface != "" {
+		exists, enabled := tunAdapterInfo(iface)
+		fmt.Fprintf(&b, "TUN %s: exists=%v enabled=%v\n", iface, exists, enabled)
+	}
+	for _, p := range []int{10809, 10819, 19090} {
+		fmt.Fprintf(&b, "Порт %d: %v\n", p, diagPortOpen(p))
+	}
+
+	fmt.Fprintf(&b, "\nВердикт: %s\n", diagVerdict(st, len(nodes)))
+	b.WriteString("\nПоследние строки лога:\n")
+	b.WriteString(diagLogTail(50))
+	return b.String()
+}
+
+func diagVerdict(st State, nodeCount int) string {
+	low := strings.ToLower(st.LastError)
+	switch {
+	case strings.Contains(low, "слот") || strings.Contains(low, "устройств"):
+		return "занят слот устройства. Откройте личный кабинет → «Устройства», отвяжите любое устройство и подключитесь снова."
+	case strings.Contains(low, "xray") && strings.Contains(low, "завис"):
+		return "ядро xray зависло. Перезагрузите компьютер; если повторится — отправьте этот файл в поддержку."
+	case strings.Contains(low, "сервер не вернул узлы") || nodeCount == 0:
+		return "сервер не вернул список узлов. Проверьте подписку и слот в кабинете; если не помогает — отправьте файл в поддержку."
+	case !st.HasSession && !st.HasKey:
+		return "нет входа в аккаунт или ключа. Войдите в аккаунт и повторите подключение."
+	case st.Connected:
+		return "подключение активно. Если IP не меняется — проверьте раздельный туннель и антивирус."
+	default:
+		return "подключение не активно; пришлите файл в поддержку, если ошибка повторяется."
+	}
+}
+
+func diagPortOpen(port int) bool {
+	c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 350*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = c.Close()
+	return true
+}
+
+func diagLogTail(maxLines int) string {
+	data, err := os.ReadFile(logPath())
+	if err != nil {
+		return "лог недоступен: " + err.Error()
+	}
+	text := strings.ReplaceAll(string(data), "\r\n", "\n")
+	lines := strings.Split(text, "\n")
+	if len(lines) > maxLines {
+		lines = lines[len(lines)-maxLines:]
+	}
+	text = strings.Join(lines, "\n")
+	// Не отправляем в поддержку UUID, токены и пароли.
+	text = regexp.MustCompile(`(?i)(token|password|pass|secret)=[^ \t\r\n]+`).ReplaceAllString(text, "$1=<скрыто>")
+	text = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`).ReplaceAllString(text, "<uuid>")
+	return text
+}
+
+func (a *App) CopyDiagnostics() error {
+	if a.ctx == nil {
+		return errors.New("окно ещё не готово")
+	}
+	runtime.ClipboardSetText(a.ctx, a.Diagnostics())
+	return nil
+}
+
+// SaveDiagnostics сохраняет отчёт в папку клиента и кладёт путь в буфер.
+func (a *App) SaveDiagnostics() (string, error) {
+	dir := filepath.Join(appDir(), "diagnostics")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, "jbvpn-diag-"+time.Now().Format("20060102-150405")+".txt")
+	if err := os.WriteFile(path, []byte(a.Diagnostics()), 0o600); err != nil {
+		return "", err
+	}
+	if a.ctx != nil {
+		runtime.ClipboardSetText(a.ctx, path)
+	}
+	return path, nil
+}
+
+// ShareDiagnostics сохраняет файл, копирует путь в буфер и открывает чат
+// поддержки. Пользователю остаётся прикрепить файл в чат.
+func (a *App) ShareDiagnostics() (string, error) {
+	path, err := a.SaveDiagnostics()
+	if err != nil {
+		return "", err
+	}
+	a.OpenSupport()
+	return path, nil
+}
+
+func (a *App) OpenDiagnosticsFolder() error {
+	dir := filepath.Join(appDir(), "diagnostics")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	return openPath(dir)
 }
 
 // latestFallbacks — зеркала для проверки обновлений. Первый адрес — основной;

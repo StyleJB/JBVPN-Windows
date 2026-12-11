@@ -10,7 +10,7 @@
 !define APPNAME     "JB VPN"
 !define APPEXE      "JBVPN.exe"
 !define CHECKEXE    "JBVPN-Check.exe"
-!define VERSION     "1.11.26"
+!define VERSION     "1.11.27"
 !define PUBLISHER   "JB VPN"
 !define SITE        "https://jbvpn.ru"
 !define UNKEY       "Software\Microsoft\Windows\CurrentVersion\Uninstall\JBVPN"
@@ -26,7 +26,7 @@ SetCompressor /SOLID lzma
 SetCompressorDictSize 32
 XPStyle on
 
-VIProductVersion "1.11.26.0"
+VIProductVersion "1.11.27.0"
 VIAddVersionKey "ProductName"     "${APPNAME}"
 VIAddVersionKey "FileDescription" "Установщик JB VPN"
 VIAddVersionKey "FileVersion"     "${VERSION}"
