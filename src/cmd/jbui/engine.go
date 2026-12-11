@@ -60,12 +60,16 @@ type engine struct {
 	tunRepaired bool   // адаптер уже вычищен в этом подключении
 	tunName     string // имя адаптера, выбранное для этого подключения
 	mu          sync.Mutex
-	cmds        []*exec.Cmd
-	files       []*os.File
-	done        map[*exec.Cmd]chan error // завершение процесса, чтобы не ждать вслепую
-	state       string                   // "", "proxy", "tun", "mixed"
-	stack       string                   // стек TUN, на котором поднялись
-	active      engOpts
+	// startMu не даёт двум подключениям одновременно запускать/перезапускать
+	// ядра. Без него failover и сторож могли spawn'ить второй xray поверх
+	// первого, а затем оба ждали порт 10809.
+	startMu sync.Mutex
+	cmds    []*exec.Cmd
+	files   []*os.File
+	done    map[*exec.Cmd]chan error // завершение процесса, чтобы не ждать вслепую
+	state   string                   // "", "proxy", "tun", "mixed"
+	stack   string                   // стек TUN, на котором поднялись
+	active  engOpts
 
 	// Транспорт (xray.exe) для мягкого перезапуска при смене сети: процесс,
 	// путь к exe и файл конфига. sing-box при этом не трогаем.
@@ -73,6 +77,10 @@ type engine struct {
 	xrayExe string
 	xrayCfg string
 }
+
+// errXrayStuck — ядро зависло так, что его не убивает даже taskkill.
+// В этом состоянии бессмысленно перебирать узлы: нужен перезапуск Windows.
+var errXrayStuck = errors.New("ядро xray зависло и не завершается — перезагрузите компьютер")
 
 func newEngine() *engine { return &engine{} }
 
@@ -108,7 +116,11 @@ func (e *engine) connect(n *Node, link string, o engOpts) error {
 
 	// Старый xray мог остаться от аварийного завершения и держать 10809.
 	// Делаем это ДО e.stop()/spawn, чтобы не убить новый транспорт.
-	killStaleXray()
+	// Если процесс не убивается (завис в сетевом фильтре/антивирусе),
+	// дальше пробовать узлы бессмысленно — показываем понятную причину.
+	if !killStaleXray() {
+		return errXrayStuck
+	}
 	e.stop()
 	e.tunRepaired = false
 	// Системный прокси гасим до старта: если прошлый запуск упал на середине,
@@ -142,6 +154,10 @@ func (e *engine) connect(n *Node, link string, o engOpts) error {
 
 // startChain — Xray как транспорт + sing-box как TUN/правила (и прокси в mixed).
 func (e *engine) startChain(v *core.VLESS, hostIP string, sp *core.SplitConfig, o engOpts, systemProxy bool, sbMode string) error {
+	if !e.startMu.TryLock() {
+		return errors.New("подключение уже выполняется")
+	}
+	defer e.startMu.Unlock()
 	xray := findXray()
 	if xray == "" {
 		return errors.New("не найдено ядро xray.exe рядом с программой — переустановите JB VPN")
@@ -161,9 +177,24 @@ func (e *engine) startChain(v *core.VLESS, hostIP string, sp *core.SplitConfig, 
 	e.mu.Lock()
 	e.xrayCmd, e.xrayExe, e.xrayCfg = xcmd, xray, xpath
 	e.mu.Unlock()
+	// Любая ошибка ниже не должна оставлять xray сиротой: иначе следующие
+	// попытки будут стартовать поверх зависшего процесса и порт 10809
+	// останется занятым мёртвым транспортом.
+	xrayOK := false
+	defer func() {
+		if !xrayOK {
+			e.killOne(xcmd)
+			waitNoProcess("xray.exe", 2*time.Second)
+		}
+	}()
 	// Ждём порт, но следим и за процессом: если Xray упал (битая ссылка,
 	// занят порт), незачем ждать все 15 секунд — сразу показываем причину.
 	if ok, why := e.waitReady(core.SocksPort, 10*time.Second, xcmd); !ok {
+		e.killOne(xcmd)
+		waitNoProcess("xray.exe", 2*time.Second)
+		if processAlive("xray.exe") {
+			return fmt.Errorf("%w (%s)", errXrayStuck, why)
+		}
 		return fmt.Errorf("транспорт не открыл локальный порт (%s). %s", why, tailSince(xoff, 20))
 	}
 
@@ -306,6 +337,7 @@ func (e *engine) startChain(v *core.VLESS, hostIP string, sp *core.SplitConfig, 
 	} else {
 		_ = setSystemProxy(false, "")
 	}
+	xrayOK = true
 	return nil
 }
 
