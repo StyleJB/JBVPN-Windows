@@ -49,7 +49,7 @@ func main() {
 		stack = "system"
 	}
 	if chain {
-		b, err = core.BuildSingBoxChainedStack(mode, sp, stack)
+		b, err = core.BuildSingBoxChainedStack(mode, sp, stack, "", "")
 	} else {
 		v, e := core.ParseVLESS(args[0])
 		if e != nil {

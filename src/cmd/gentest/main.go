@@ -22,7 +22,7 @@ func main() {
 		os.Exit(1)
 	}
 	os.WriteFile(out+"/xray.json", xcfg, 0o644)
-	sb, err := core.BuildSingBoxChainedStack(core.ModeProxy, &core.SplitConfig{}, "system")
+	sb, err := core.BuildSingBoxChainedStack(core.ModeProxy, &core.SplitConfig{}, "system", "", "")
 	if err != nil {
 		fmt.Println("sb:", err)
 		os.Exit(1)

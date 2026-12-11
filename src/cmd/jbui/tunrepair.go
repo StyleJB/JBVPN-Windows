@@ -291,16 +291,8 @@ func killStaleXray() bool {
 	return !processAlive("xray.exe")
 }
 
-// processAlive проверяет процесс через tasklist с таймаутом. Если проверить
-// не удалось (tasklist завис), считаем процесс живым: лучше показать
-// «перезагрузите ПК», чем плодить новые ядра поверх зависшего.
-func processAlive(name string) bool {
-	out, err := runHiddenCTimeout(2*time.Second, "tasklist", "/FI", "IMAGENAME eq "+name, "/NH")
-	if err != nil {
-		return true
-	}
-	return strings.Contains(strings.ToLower(out), strings.ToLower(name))
-}
+// processAlive — в proc_windows.go: нативный Toolhelp32 вместо tasklist,
+// который может зависнуть на машинах с проблемным сетевым фильтром.
 
 // waitNoProcess ждёт, пока taskkill действительно завершит процесс: пока
 // sing-box.exe жив, Wintun-адаптер остаётся открытым и новое ядро с тем же
@@ -308,8 +300,7 @@ func processAlive(name string) bool {
 func waitNoProcess(name string, d time.Duration) {
 	deadline := time.Now().Add(d)
 	for time.Now().Before(deadline) {
-		out, err := runHiddenCTimeout(2*time.Second, "tasklist", "/FI", "IMAGENAME eq "+name, "/NH")
-		if err == nil && !strings.Contains(strings.ToLower(out), strings.ToLower(name)) {
+		if !processAlive(name) {
 			return
 		}
 		time.Sleep(150 * time.Millisecond)
