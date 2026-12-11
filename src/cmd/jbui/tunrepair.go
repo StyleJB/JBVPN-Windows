@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -15,7 +16,16 @@ const tunIfaceName = "JBVPN"
 
 // runHiddenC выполняется без консольного окна — оболочка GUI, окна не нужны.
 func runHiddenC(name string, arg ...string) (string, error) {
-	cmd := exec.Command(name, arg...)
+	return runHiddenCTimeout(6*time.Second, name, arg...)
+}
+
+// runHiddenCTimeout — тот же запуск, но с жёстким лимитом. tasklist/taskkill
+// могут зависнуть, если процесс ядра застрял в сетевом фильтре антивируса;
+// без таймаута такой вызов вешает и проверку, и весь интерфейс.
+func runHiddenCTimeout(d time.Duration, name string, arg ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, arg...)
 	cmd.SysProcAttr = hideWindow()
 	out, err := cmd.Output()
 	return string(out), err
@@ -267,15 +277,29 @@ func tunPnpInstances(name string) []string {
 func killStaleCores() {
 	// Только sing-box: эта функция вызывается уже после старта xray-транспорта
 	// (перед созданием TUN) и не должна убивать свежий xray.exe.
-	_, _ = runHiddenC("taskkill", "/IM", "sing-box.exe", "/F")
+	_, _ = runHiddenCTimeout(3*time.Second, "taskkill", "/IM", "sing-box.exe", "/F")
 	waitNoProcess("sing-box.exe", 3*time.Second)
 }
 
 // killStaleXray вызывается только до запуска нового транспорта — при
 // отключении/в начале connect. Убивать xray после spawn нельзя.
-func killStaleXray() {
-	_, _ = runHiddenC("taskkill", "/IM", "xray.exe", "/F")
+// false означает, что процесс не исчез: он завис, и новый транспорт
+// запускать бессмысленно — нужен перезапуск Windows.
+func killStaleXray() bool {
+	_, _ = runHiddenCTimeout(3*time.Second, "taskkill", "/IM", "xray.exe", "/F")
 	waitNoProcess("xray.exe", 3*time.Second)
+	return !processAlive("xray.exe")
+}
+
+// processAlive проверяет процесс через tasklist с таймаутом. Если проверить
+// не удалось (tasklist завис), считаем процесс живым: лучше показать
+// «перезагрузите ПК», чем плодить новые ядра поверх зависшего.
+func processAlive(name string) bool {
+	out, err := runHiddenCTimeout(2*time.Second, "tasklist", "/FI", "IMAGENAME eq "+name, "/NH")
+	if err != nil {
+		return true
+	}
+	return strings.Contains(strings.ToLower(out), strings.ToLower(name))
 }
 
 // waitNoProcess ждёт, пока taskkill действительно завершит процесс: пока
@@ -284,8 +308,8 @@ func killStaleXray() {
 func waitNoProcess(name string, d time.Duration) {
 	deadline := time.Now().Add(d)
 	for time.Now().Before(deadline) {
-		out, _ := runHiddenC("tasklist", "/FI", "IMAGENAME eq "+name, "/NH")
-		if !strings.Contains(strings.ToLower(out), strings.ToLower(name)) {
+		out, err := runHiddenCTimeout(2*time.Second, "tasklist", "/FI", "IMAGENAME eq "+name, "/NH")
+		if err == nil && !strings.Contains(strings.ToLower(out), strings.ToLower(name)) {
 			return
 		}
 		time.Sleep(150 * time.Millisecond)

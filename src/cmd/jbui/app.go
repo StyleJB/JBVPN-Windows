@@ -23,7 +23,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-const appVersion = "1.11.25"
+const appVersion = "1.11.26"
 
 // appBuild — дата сборки для окна «О программе» (одна строка, чтобы
 // обновлять её вместе с версией, а не искать по разметке).
@@ -640,6 +640,12 @@ func (a *App) connectGuarded(guard int) error {
 			a.engine.note(fmt.Sprintf("узел %s не подошёл: %v", n.Name, err))
 			if firstErr == nil {
 				firstErr = err
+			}
+			// Зависший xray не лечится перебором узлов: каждый следующий
+			// запуск снова упрётся в тот же процесс. Останавливаемся и
+			// показываем «перезагрузите компьютер».
+			if errors.Is(err, errXrayStuck) {
+				break
 			}
 			continue
 		}
