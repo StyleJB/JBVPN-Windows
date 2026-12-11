@@ -6,13 +6,13 @@ JB VPN для Windows: production-клиент на Go + Wails (WebView2), сб�
 
 ## Актуальная версия
 
-**1.11.25** — 11.12.2026
+**1.11.26** — 11.12.2026
 
-- Установщик: `JBVPN-Setup-1.11.25.exe` — единственный установочный файл
-- SHA-256 установщика: `333db5158824dce80317afa3f88770ca8dcc50ef1604d1f3bb6fb8a577f98ad2`
-- Исправлен TUN/Mixed: уникальное имя адаптера при каждом retry, корректная остановка старых ядер, без «Cannot create a file when that file already exists».
-- Watchdog больше не перезапускает живое ядро при кратком молчании Clash API под параллельными скачиваниями.
-- Подключение ускорено: TUN/Proxy/Mixed ~8–11 с вместо ~40 с.
+- Установщик: `JBVPN-Setup-1.11.26.exe` — единственный установочный файл
+- SHA-256 установщика: `c5d9a9b97526c08b58e8a954eaf61fa26b5935a3a8ec2baebe834a6b5ff5567e`
+- **TUN реально пропускает трафик:** IP узла исключён из маршрутов TUN (`route_exclude_address`), xray больше не заворачивает соединение к серверу в собственный туннель.
+- Добавлена нативная проверка зависшего xray (Toolhelp32 вместо `tasklist`), остановка перебора узлов с понятным сообщением и таймауты `taskkill`.
+- Проверено: Proxy ~2 с, Mixed/TUN ~10 с, 8 параллельных скачиваний без падений.
 
 Скачать: [последний релиз](https://github.com/StyleJB/JBVPN-Windows/releases/latest) или [jbvpn.online/download.html](https://jbvpn.online/download.html).
 
@@ -23,9 +23,9 @@ JB VPN для Windows: production-клиент на Go + Wails (WebView2), сб�
 - `src` (корень) — legacy walk-клиент; **не собирать для релиза**
 - `ui` — дизайн-превью, не production-интерфейс
 - `installer` — NSIS-сборка (`-DONLY64`)
-- `release-1.11.24.md` — описание текущего релиза
-- `release-1.11.23.md`, `release-1.11.22.md`, `release-1.11.21.md` — предыдущие релизы
-- `docs/BUILD-WINDOWS.md` — проверенная инструкция сборки 1.11.24
+- `release-1.11.26.md` — описание текущего релиза
+- `release-1.11.25.md`, `release-1.11.24.md`, `release-1.11.23.md` — предыдущие релизы
+- `docs/BUILD-WINDOWS.md` — проверенная инструкция сборки 1.11.26
 - `docs/BRAND-ANIMATION.md` — официальный стиль щита и анимации
 
 ## Сборка
