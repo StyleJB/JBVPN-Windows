@@ -452,6 +452,7 @@ body.light .dev-btn{background:rgba(214,69,69,.06)}
         <a data-view="devices"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="5" width="12" height="9" rx="2"/><path d="M6.5 19h6M9.5 14v5"/><rect x="16.5" y="10" width="4.5" height="9" rx="1.6"/></svg>Устройства</a>
         <a data-view="apps"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/></svg>Приложения</a>
         <a data-view="test"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 12h3.5l2.5-7 4 14 2.5-7H21"/></svg>Тест соединения</a>
+        <a data-view="diag"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 13h4l2-5 4 10 2-5h4"/><circle cx="12" cy="12" r="9"/></svg>Диагностика</a>
         <a data-view="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.9l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.9-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.9.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.9 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.9l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.9.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.9-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.9V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg>Настройки</a>
       </nav>
       <div class="side-sep"></div>
@@ -681,6 +682,25 @@ body.light .dev-btn{background:rgba(214,69,69,.06)}
             <div class="srow" id="open-logs" style="cursor:pointer"><div class="k">Открыть папку логов</div><div class="pillval">Открыть<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M9 5l7 7-7 7"/></svg></div></div>
             <div class="srow" id="reset-set" style="cursor:pointer"><div class="k">Сбросить настройки</div><span class="pillval" style="color:#FF9B9B;border-color:rgba(255,107,107,.25);background:rgba(255,107,107,.08)">Сбросить</span></div>
           </div>
+        </div>
+      </section>
+
+      <!-- ================= ДИАГНОСТИКА ================= -->
+      <section class="view" id="v-diag">
+        <div class="head" style="min-height:28px">
+          <div><h2 style="margin:0">Диагностика подключения</h2><p class="sub" style="margin:4px 0 0">Соберите отчёт, сохраните файл и отправьте в поддержку.</p></div>
+        </div>
+        <div class="card">
+          <div class="srow"><div><div class="k">Отчёт</div><span class="sub">Версия, аккаунт, узел, ошибка, ядра, TUN, порты и хвост лога</span></div><div class="pillval" id="diag-run" style="cursor:pointer;color:#A9BCFF">Собрать</div></div>
+          <pre id="diag-text" style="white-space:pre-wrap;word-break:break-word;max-height:360px;overflow:auto;background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:12px;padding:12px;font-size:12px;line-height:1.45;margin:10px 0 0">Нажмите «Собрать» — отчёт появится здесь.</pre>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px">
+            <button class="btn btn--sm" id="diag-save" type="button">Сохранить файл</button>
+            <button class="btn btn--sm" id="diag-copy" type="button">Скопировать</button>
+            <button class="btn btn--sm btn--grad" id="diag-support" type="button">Отправить в поддержку</button>
+            <button class="btn btn--sm" id="diag-email" type="button">На почту</button>
+            <button class="btn btn--sm" id="diag-folder" type="button">Открыть папку</button>
+          </div>
+          <div class="note">«Отправить в поддержку» сохранит файл, скопирует путь и откроет чат. Прикрепите файл в чат.</div>
         </div>
       </section>
     </main>

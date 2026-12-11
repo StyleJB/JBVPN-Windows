@@ -52,7 +52,7 @@ if (winBtns[1]) winBtns[1].onclick = () => App() && App().WinMax();
 if (winBtns[2]) winBtns[2].onclick = () => App() && App().WinClose();
 
 /* ---------- навигация ---------- */
-const titles = { connect: 'Подключение', nodes: 'Узлы', devices: 'Устройства', apps: 'Приложения', test: 'Тест соединения', settings: 'Настройки' };
+const titles = { connect: 'Подключение', nodes: 'Узлы', devices: 'Устройства', apps: 'Приложения', test: 'Тест соединения', diag: 'Диагностика', settings: 'Настройки' };
 // English пока скрыт до полного перевода: половинчатый язык хуже, чем один.
 const I18N_ENABLED = false;
 function showView(view) {
@@ -861,7 +861,13 @@ function wireActions() {
     upd.onclick = async () => {
       upd.textContent = 'Проверяю…';
       try {
-        toast(await a.CheckUpdate());
+        const info = await a.CheckUpdateInfo();
+        toast(info && info.message ? info.message : 'Проверка обновлений завершена.');
+        if (info && info.newer) {
+          // Ничего не скачиваем и не запускаем молча: открываем страницу,
+          // где пользователь сам нажмёт «Скачать».
+          try { await a.OpenURL(info.url || 'https://jbvpn.ru/download.html'); } catch (_) {}
+        }
       } catch (e) {
         toast('Проверка обновлений: ' + String(e && e.message ? e.message : e));
       } finally {
@@ -878,6 +884,62 @@ function wireActions() {
       } catch (e) {
         notice('Не удалось открыть папку: ' + String(e && e.message ? e.message : e));
       }
+    };
+  }
+
+  /* ---------- диагностика подключения ---------- */
+  const diagText = $('#diag-text');
+  const diagRun = $('#diag-run');
+  const diagSet = text => { if (diagText) { diagText.textContent = text || ''; } };
+  if (diagRun) {
+    diagRun.onclick = async () => {
+      diagRun.textContent = 'Собираю…';
+      try {
+        diagSet(await a.Diagnostics());
+      } catch (e) {
+        diagSet('Не удалось собрать диагностику: ' + String(e && e.message ? e.message : e));
+      } finally {
+        diagRun.textContent = 'Собрать';
+      }
+    };
+  }
+  const diagSave = $('#diag-save');
+  if (diagSave) {
+    diagSave.onclick = async () => {
+      try {
+        const path = await a.SaveDiagnostics();
+        toast('Файл сохранён: ' + path + ' (путь скопирован)');
+      } catch (e) { toast('Не удалось сохранить: ' + String(e && e.message ? e.message : e)); }
+    };
+  }
+  const diagCopy = $('#diag-copy');
+  if (diagCopy) {
+    diagCopy.onclick = async () => {
+      try { await a.CopyDiagnostics(); toast('Диагностика скопирована в буфер.'); }
+      catch (e) { toast('Не удалось скопировать: ' + String(e && e.message ? e.message : e)); }
+    };
+  }
+  const diagSupport = $('#diag-support');
+  if (diagSupport) {
+    diagSupport.onclick = async () => {
+      try {
+        const path = await a.ShareDiagnostics();
+        toast('Файл сохранён: ' + path + '. Прикрепите его в чат поддержки.');
+      } catch (e) { toast('Не удалось отправить: ' + String(e && e.message ? e.message : e)); }
+    };
+  }
+  const diagEmail = $('#diag-email');
+  if (diagEmail) {
+    diagEmail.onclick = async () => {
+      try { await a.OpenSupportEmail(); }
+      catch (e) { toast('Не удалось открыть почту: ' + String(e && e.message ? e.message : e)); }
+    };
+  }
+  const diagFolder = $('#diag-folder');
+  if (diagFolder) {
+    diagFolder.onclick = async () => {
+      try { await a.OpenDiagnosticsFolder(); }
+      catch (e) { toast('Не удалось открыть папку: ' + String(e && e.message ? e.message : e)); }
     };
   }
 
