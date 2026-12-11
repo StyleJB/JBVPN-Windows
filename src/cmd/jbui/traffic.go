@@ -30,7 +30,7 @@ type clashStat struct {
 // clashTotals отдаёт суммарные счётчики и число ЖИВЫХ соединений: по ним
 // сторож понимает, идёт ли через ядро трафик вообще.
 func clashTotals() (up, down int64, conns int, ok bool) {
-	cl := &http.Client{Timeout: 1500 * time.Millisecond}
+	cl := &http.Client{Timeout: 2500 * time.Millisecond}
 	req, err := http.NewRequest("GET", clashURL, nil)
 	if err != nil {
 		return 0, 0, 0, false
@@ -161,7 +161,16 @@ func (a *App) trafficLoop(gen int, stop chan struct{}) {
 		//    а не обрыв, и перезапуск не нужен.
 		reason := ""
 		if !ok && fails >= apiFailLimit {
-			reason = fmt.Sprintf("нет ответа от ядра %d с", fails)
+			// При нескольких параллельных скачиваниях Clash API может
+			// подтормаживать, хотя ядро и туннель живы. Даём процессу шанс:
+			// пока sing-box/xray запущены, не убиваем туннель с первого
+			// длинного таймаута. Жёсткий перезапуск — только если API молчит
+			// вдвое дольше лимита.
+			if coresAlive() && fails < apiFailLimit*2 {
+				// ждём: ядро работает, статистика временно недоступна
+			} else {
+				reason = fmt.Sprintf("нет ответа от ядра %d с", fails)
+			}
 		}
 		if ok && conns > 0 && now.Sub(lastChange) >= frozenLimit {
 			if perr := probeTunnelOnce(5 * time.Second); perr != nil {
@@ -235,7 +244,7 @@ func mbits(bps int64) string {
 // Перезапуск идёт «изнутри» сессии: гасим ядро, снимаем флаг «подключено» и
 // поднимаем соединение заново — счётчики сессии при этом начинаются с нуля.
 const (
-	apiFailLimit  = 4                // было 10: 4 секунды молчания — уже обрыв
+	apiFailLimit  = 12               // 12 с молчания API; при живом ядре — до 24 с
 	frozenLimit   = 30 * time.Second // было 10 минут: столько ждём «замёрзший» трафик
 	restartWindow = 15 * time.Minute
 	restartMax    = 4

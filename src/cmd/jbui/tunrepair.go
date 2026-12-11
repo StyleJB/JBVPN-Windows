@@ -130,9 +130,16 @@ func tunLeftoverNames() []string {
 
 // repairAllTunAdapters убирает все оставшиеся адаптеры JBVPN*, а не только
 // выбранный: иначе при каждом подключении имя сдвигается на следующее.
-func repairAllTunAdapters() string {
+func repairAllTunAdapters() string { return repairAllTunAdaptersExcept("") }
+
+// repairAllTunAdaptersExcept не трогает адаптер, который сейчас используется
+// новым подключением: фоновая уборка не должна удалить живой TUN.
+func repairAllTunAdaptersExcept(skip string) string {
 	var msgs []string
 	for _, n := range tunLeftoverNames() {
+		if n == skip {
+			continue
+		}
 		if msg := repairTunAdapter(n); msg != "" {
 			msgs = append(msgs, n+": "+msg)
 		}
@@ -145,13 +152,11 @@ func repairAllTunAdapters() string {
 // недоступны; поэтому даже при ложном «свободно» новое имя не совпадёт с
 // остатком прошлой сессии и Wintun не упадёт с ERROR_ALREADY_EXISTS.
 func freshTunName() string {
-	for i := 0; i < 20; i++ {
-		n := tunIfaceName + strconv.Itoa(1000+int((time.Now().UnixNano()+int64(i*7919))%9000))
-		if !tunNameBusy(n) {
-			return n
-		}
-	}
-	return pickTunName()
+	// Не проверяем имя через PowerShell/netsh: каждый такой вызов — секунды,
+	// а «призрак» Wintun всё равно может не отображаться. Берём уникальное
+	// 5-значное имя; если оно всё же занято, sing-box сообщит ERROR_ALREADY_EXISTS
+	// и retry возьмёт следующее. Это заметно ускоряет подключение.
+	return tunIfaceName + strconv.Itoa(10000+int(time.Now().UnixNano()%90000))
 }
 
 // pickTunName выбирает свободное имя адаптера. Если JBVPN занят призраком,
@@ -260,8 +265,42 @@ func tunPnpInstances(name string) []string {
 // sing-box.exe держит адаптер открытым, и новый процесс не может ни создать
 // его, ни занять порт.
 func killStaleCores() {
+	// Только sing-box: эта функция вызывается уже после старта xray-транспорта
+	// (перед созданием TUN) и не должна убивать свежий xray.exe.
 	_, _ = runHiddenC("taskkill", "/IM", "sing-box.exe", "/F")
-	time.Sleep(300 * time.Millisecond)
+	waitNoProcess("sing-box.exe", 3*time.Second)
+}
+
+// killStaleXray вызывается только до запуска нового транспорта — при
+// отключении/в начале connect. Убивать xray после spawn нельзя.
+func killStaleXray() {
+	_, _ = runHiddenC("taskkill", "/IM", "xray.exe", "/F")
+	waitNoProcess("xray.exe", 3*time.Second)
+}
+
+// waitNoProcess ждёт, пока taskkill действительно завершит процесс: пока
+// sing-box.exe жив, Wintun-адаптер остаётся открытым и новое ядро с тем же
+// именем падает с ERROR_ALREADY_EXISTS.
+func waitNoProcess(name string, d time.Duration) {
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		out, _ := runHiddenC("tasklist", "/FI", "IMAGENAME eq "+name, "/NH")
+		if !strings.Contains(strings.ToLower(out), strings.ToLower(name)) {
+			return
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+}
+
+// coresAlive — для watchdog: процесс ядра жив, даже если Clash API временно
+// не ответил из-за нагрузки/скачиваний. Такой туннель не нужно перезапускать.
+func coresAlive() bool {
+	out, _ := runHiddenC("tasklist", "/FI", "IMAGENAME eq sing-box.exe", "/NH")
+	if strings.Contains(strings.ToLower(out), "sing-box.exe") {
+		return true
+	}
+	out, _ = runHiddenC("tasklist", "/FI", "IMAGENAME eq xray.exe", "/NH")
+	return strings.Contains(strings.ToLower(out), "xray.exe")
 }
 
 // tunNameConflict — Wintun не смог создать адаптер, потому что имя занято.
@@ -269,9 +308,13 @@ func killStaleCores() {
 // варианта: английский и русский.
 func tunNameConflict(text string) bool {
 	low := strings.ToLower(text)
-	return strings.Contains(low, "already exists") ||
+	return strings.Contains(low, "already exist") ||
 		strings.Contains(low, "уже существует") ||
-		strings.Contains(low, "already exist")
+		strings.Contains(low, "cannot create a file") ||
+		strings.Contains(low, "не удается создать файл") ||
+		strings.Contains(low, "не удаётся создать файл") ||
+		strings.Contains(low, "configure tun interface") ||
+		strings.Contains(low, "device is not ready")
 }
 
 // cleanupTunRoutes убирает маршруты, которые sing-box с auto_route оставил

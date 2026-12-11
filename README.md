@@ -6,11 +6,13 @@ JB VPN для Windows: production-клиент на Go + Wails (WebView2), сб�
 
 ## Актуальная версия
 
-**1.11.24** — 10.12.2026
+**1.11.25** — 11.12.2026
 
-- Установщик: `JBVPN-Setup-1.11.24.exe` — единственный установочный файл
-- SHA-256 установщика: `744771aba71357da9c2a1f834b5ed370facaee2d7abccdd799b4de610b5b4236`
-- В 1.11.24 восстановлен нормальный интерфейс 1.11.21 (Wails: орб, боковая панель, узлы, настройки); ошибочная native/walk-сборка 1.11.23 больше не поставляется. Fallback-домены `jbvpn.online` и `art.jbvpn.ru` сохранены.
+- Установщик: `JBVPN-Setup-1.11.25.exe` — единственный установочный файл
+- SHA-256 установщика: `333db5158824dce80317afa3f88770ca8dcc50ef1604d1f3bb6fb8a577f98ad2`
+- Исправлен TUN/Mixed: уникальное имя адаптера при каждом retry, корректная остановка старых ядер, без «Cannot create a file when that file already exists».
+- Watchdog больше не перезапускает живое ядро при кратком молчании Clash API под параллельными скачиваниями.
+- Подключение ускорено: TUN/Proxy/Mixed ~8–11 с вместо ~40 с.
 
 Скачать: [последний релиз](https://github.com/StyleJB/JBVPN-Windows/releases/latest) или [jbvpn.online/download.html](https://jbvpn.online/download.html).
 

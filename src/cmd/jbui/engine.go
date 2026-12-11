@@ -106,6 +106,9 @@ func (e *engine) connect(n *Node, link string, o engOpts) error {
 		BypassRu:   o.BypassRu,
 	}
 
+	// Старый xray мог остаться от аварийного завершения и держать 10809.
+	// Делаем это ДО e.stop()/spawn, чтобы не убить новый транспорт.
+	killStaleXray()
 	e.stop()
 	e.tunRepaired = false
 	// Системный прокси гасим до старта: если прошлый запуск упал на середине,
@@ -160,7 +163,7 @@ func (e *engine) startChain(v *core.VLESS, hostIP string, sp *core.SplitConfig, 
 	e.mu.Unlock()
 	// Ждём порт, но следим и за процессом: если Xray упал (битая ссылка,
 	// занят порт), незачем ждать все 15 секунд — сразу показываем причину.
-	if ok, why := e.waitReady(core.SocksPort, 15*time.Second, xcmd); !ok {
+	if ok, why := e.waitReady(core.SocksPort, 10*time.Second, xcmd); !ok {
 		return fmt.Errorf("транспорт не открыл локальный порт (%s). %s", why, tailSince(xoff, 20))
 	}
 
@@ -195,15 +198,10 @@ func (e *engine) startChain(v *core.VLESS, hostIP string, sp *core.SplitConfig, 
 		// иначе direct-соединение самого ядра уходит в мёртвый TUN и падает
 		// по таймауту (в журнале — i/o timeout к живому узлу и DNS deadline).
 		cleanupTunRoutes()
-		// Чистим все JBVPN*, а не только JBVPN: остаток прошлой сессии мог
-		// получить суффикс, и без уборки имя сдвигалось бы дальше на каждом
-		// подключении, пока имена не закончатся.
-		if msg := repairAllTunAdapters(); msg != "" {
-			e.note("TUN: " + msg)
-		}
-		// PnP удаляет устройство не мгновенно; даём системе доиграть удаление,
-		// прежде чем Wintun начнёт создавать новое.
-		time.Sleep(350 * time.Millisecond)
+		// Старые JBVPN* не удаляем синхронно: это десятки секунд PowerShell/PnP
+		// и именно из-за этого подключение занимало ~40 с. Новое уникальное имя
+		// не конфликтует с остатками; уборку старых делаем в фоне после
+		// отключения (см. Disconnect).
 		name := freshTunName()
 		core.SetTunInterfaceName(name)
 		e.mu.Lock()
@@ -244,19 +242,20 @@ func (e *engine) startChain(v *core.VLESS, hostIP string, sp *core.SplitConfig, 
 				// Wintun: «Cannot create a file when that file already exists» —
 				// имя адаптера занято остатком прошлой сессии. Это лечится не
 				// ожиданием, а другим именем: перезапускаем стек сразу.
-				if tunNameConflict(tail) && try < 2 {
-					// Сначала пробуем убрать ИМЕННО занятое имя: прошлая сессия
-					// могла оставить «призрак» в PnP, которого не было в
-					// списке до этой правки. Если имя освободилось — работаем
-					// на нём же, а не уезжаем на JBVPN4/5/…
+				if tunNameConflict(tail) && try < 5 {
+					// Не переиспользуем то же имя: после kill sing-box handle
+					// Wintun может ещё секунду держать драйвер, а netsh/PnP уже
+					// не показывают адаптер. Всегда берём новое уникальное имя —
+					// это быстрее, чем ждать освобождения «призрака».
 					if msg := repairTunAdapter(iface); msg != "" {
 						e.note("TUN: " + iface + ": " + msg)
 					}
-					if !tunNameBusy(iface) {
-						continue
+					n := freshTunName()
+					if n == "" || n == iface {
+						n = nextTunName(iface)
 					}
-					if n := nextTunName(iface); n != "" {
-						e.note("TUN: " + iface + " занят в системе — пробую " + n)
+					if n != "" {
+						e.note("TUN: " + iface + " занят — пробую " + n)
 						core.SetTunInterfaceName(n)
 						e.mu.Lock()
 						e.tunName = n
@@ -297,7 +296,12 @@ func (e *engine) startChain(v *core.VLESS, hostIP string, sp *core.SplitConfig, 
 
 	if systemProxy {
 		if err := setSystemProxy(true, fmt.Sprintf("127.0.0.1:%d", core.SBMixedPort)); err != nil {
-			return fmt.Errorf("не удалось включить системный прокси: %v", err)
+			// В Mixed TUN уже поднят и покрывает трафик. Ошибка записи
+			// системного прокси не должна ронять рабочий туннель.
+			if sbMode == core.ModeProxy {
+				return fmt.Errorf("не удалось включить системный прокси: %v", err)
+			}
+			e.note("системный прокси не включился (TUN работает): " + err.Error())
 		}
 	} else {
 		_ = setSystemProxy(false, "")
@@ -418,8 +422,8 @@ func (e *engine) waitReady(port int, d time.Duration, cmd *exec.Cmd) (bool, stri
 // пишет "open interface take too much time to finish!". Раньше ожидание
 // обрывалось на 15-й секунде, и подключение падало, хотя TUN вот-вот встал.
 func (e *engine) waitReadyTun(port int, cmd *exec.Cmd, logOff int64) (bool, string) {
-	const soft = 15 * time.Second // обычный старт
-	const hard = 75 * time.Second // залипший Wintun
+	const soft = 10 * time.Second // обычный старт
+	const hard = 25 * time.Second // залипший Wintun: быстрее уходим на новое имя
 	start := time.Now()
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	slow := false
@@ -443,11 +447,11 @@ func (e *engine) waitReadyTun(port int, cmd *exec.Cmd, logOff int64) (bool, stri
 			l := strings.ToLower(tailSince(logOff, 8))
 			if strings.Contains(l, "take too much time") || strings.Contains(l, "open interface") {
 				slow = true
-				e.note("TUN открывается медленно — ждём до 75 с")
+				e.note("TUN открывается медленно — ждём до 25 с")
 			}
 		}
 		if slow && el > hard {
-			return false, "адаптер TUN открывался дольше 75 с — Windows не может создать виртуальный адаптер"
+			return false, "адаптер TUN открывался дольше 25 с — Windows не может создать виртуальный адаптер"
 		}
 		if !slow && el > soft+10*time.Second {
 			return false, fmt.Sprintf("за %d с порт %d не открылся", int(el/time.Second), port)
@@ -477,7 +481,7 @@ func (e *engine) killOne(cmd *exec.Cmd) {
 	if ch != nil {
 		select {
 		case <-ch:
-		case <-time.After(3 * time.Second):
+		case <-time.After(1500 * time.Millisecond):
 		}
 	}
 }
@@ -502,16 +506,16 @@ func (e *engine) stop() {
 		_ = cmd
 		select {
 		case <-ch:
-		case <-time.After(2 * time.Second):
+		case <-time.After(1 * time.Second):
 		}
 	}
 	for _, f := range files {
 		_ = f.Close()
 	}
 	_ = setSystemProxy(false, "")
-	// Ядро убито; если оно не успело снять auto_route, JBVPN-маршруты
-	// остались бы и увели бы весь трафик в несуществующий туннель.
-	cleanupTunRoutes()
+	// Маршруты/адаптеры чистим не здесь: e.stop() вызывается и в failover,
+	// где PowerShell-очистка добавляла 20+ секунд. Это делает startChain
+	// (один раз на подключение) и Disconnect в фоне.
 }
 
 // note пишет в журнал строку клиента (видно рядом с выводом ядер).
