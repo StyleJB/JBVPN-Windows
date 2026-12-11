@@ -23,11 +23,11 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-const appVersion = "1.11.24"
+const appVersion = "1.11.25"
 
 // appBuild — дата сборки для окна «О программе» (одна строка, чтобы
 // обновлять её вместе с версией, а не искать по разметке).
-const appBuild = "10.12.2026"
+const appBuild = "11.12.2026"
 
 // State — то, что рисует главный экран.
 type State struct {
@@ -622,7 +622,7 @@ func (a *App) connectGuarded(guard int) error {
 		}
 		err := a.engine.connect(&n, link, opts)
 		if err == nil {
-			if perr := probeTunnelNode(12 * time.Second); perr != nil {
+			if perr := probeTunnelNode(2 * time.Second); perr != nil {
 				a.engine.stop()
 				err = perr
 			}
@@ -732,14 +732,14 @@ func probeTunnelNode(timeout time.Duration) error {
 		if left <= 0 {
 			break
 		}
-		if left > 5*time.Second {
-			left = 5 * time.Second
+		if left > 2*time.Second {
+			left = 2 * time.Second
 		}
 		last = probeTunnelOnce(left)
 		if last == nil {
 			return nil
 		}
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(250 * time.Millisecond)
 	}
 	if last == nil {
 		last = errors.New("нет ответа от ядра")
@@ -802,6 +802,14 @@ func (a *App) Disconnect() error {
 	a.stopSession()
 	a.engine.stop()
 	coreLogf("клиент: ручное отключение")
+	// Уборка старых JBVPN* — в фоне, чтобы не тормозить следующее подключение.
+	go func() {
+		time.Sleep(2 * time.Second)
+		cleanupTunRoutes()
+		if msg := repairAllTunAdaptersExcept(a.engine.tunIface()); msg != "" {
+			coreLogf("TUN cleanup: %s", msg)
+		}
+	}()
 	a.traySet(trayOff, "")
 	a.mu.Lock()
 	a.state.Disconnecting = false
