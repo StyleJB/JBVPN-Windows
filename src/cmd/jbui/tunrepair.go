@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"math/rand"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -166,7 +167,11 @@ func freshTunName() string {
 	// а «призрак» Wintun всё равно может не отображаться. Берём уникальное
 	// 5-значное имя; если оно всё же занято, sing-box сообщит ERROR_ALREADY_EXISTS
 	// и retry возьмёт следующее. Это заметно ускоряет подключение.
-	return tunIfaceName + strconv.Itoa(10000+int(time.Now().UnixNano()%90000))
+	//
+	// Важно: rand, а не UnixNano()%90000. Часы Windows обновляются квантами,
+	// и остаток по модулю давал всего несколько разных имён — они совпадали
+	// с «призраками» прошлых сессий, и Wintun зависал на создании адаптера.
+	return tunIfaceName + strconv.Itoa(10000+rand.Intn(90000))
 }
 
 // pickTunName выбирает свободное имя адаптера. Если JBVPN занят призраком,

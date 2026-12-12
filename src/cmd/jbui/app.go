@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,11 +26,15 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-const appVersion = "1.11.27"
+const appVersion = "1.11.28"
 
 // appBuild — дата сборки для окна «О программе» (одна строка, чтобы
 // обновлять её вместе с версией, а не искать по разметке).
-const appBuild = "11.12.2026"
+const appBuild = "12.12.2026"
+
+// autoNodeID — псевдо-узел «Авто»: клиент собирает транспорт сразу со всеми
+// локациями, а Xray выбирает быстрейшую и переключается при сбое.
+const autoNodeID = "__auto"
 
 // State — то, что рисует главный экран.
 type State struct {
@@ -151,6 +156,7 @@ func NewApp() *App {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	rotateLogIfNeeded()
 	// Сессия могла появиться после старта (логин в старом клиенте) — читаем
 	// её ещё раз и подтягиваем конфигурацию с сервера в фоне.
 	a.session = LoadSession()
@@ -424,24 +430,43 @@ func (a *App) reload() error {
 		}
 		a.state.Expires = fmtDate(cfg.Subscription.ExpiresAt)
 	}
-	if s.Node != "" {
-		a.state.NodeID = s.Node
+	saved := str(a.settings["node"])
+	if saved == "" {
+		saved = s.Node
+	}
+	autoOn, _ := a.settings["autoServer"].(bool)
+	switch {
+	case saved == autoNodeID && autoOn:
+		a.state.NodeID = autoNodeID
+	case saved != "" && hasNode(nodes, saved):
+		// Явный выбор узла: авто-режим выключаем, пока пользователь снова
+		// не нажмёт карточку «Авто».
+		a.state.NodeID = saved
+		a.settings["autoServer"] = false
+	case len(nodes) > 0 && autoOn:
+		a.state.NodeID = autoNodeID
+	case len(nodes) > 0:
+		a.state.NodeID = nodes[0].ID
 	}
 	// Сохранённый узел мог исчезнуть из списка (удалён/скрыт): не оставляем
 	// выбор на несуществующем id, иначе «Подключить» падает с ошибкой.
-	if len(nodes) > 0 && !hasNode(nodes, a.state.NodeID) {
+	if a.state.NodeID != autoNodeID && len(nodes) > 0 && !hasNode(nodes, a.state.NodeID) {
 		a.state.NodeID = nodes[0].ID
 	}
 	// Заполняем карточку выбранного узла и при выключенном VPN: раньше при
 	// старте здесь оставался только NodeID, а герой писал «Узел не выбран».
-	for _, n := range nodes {
-		if n.ID == a.state.NodeID {
-			a.state.NodeName = n.Name
-			a.state.Country = n.Country
-			a.state.Flag = n.Flag
-			a.state.Protocol = n.Protocol
-			a.state.Ping = n.Ping
-			break
+	if a.state.NodeID == autoNodeID {
+		a.setAutoDisplayLocked()
+	} else {
+		for _, n := range nodes {
+			if n.ID == a.state.NodeID {
+				a.state.NodeName = n.Name
+				a.state.Country = n.Country
+				a.state.Flag = n.Flag
+				a.state.Protocol = n.Protocol
+				a.state.Ping = n.Ping
+				break
+			}
 		}
 	}
 	a.mu.Unlock()
@@ -524,17 +549,21 @@ func (a *App) SelectNode(id string) error {
 	a.mu.Lock()
 	wasConnected := a.state.Connected
 	a.state.NodeID = id
-	a.mu.Unlock()
-
-	a.mu.Lock()
-	for _, n := range a.nodes {
-		if n.ID == id {
-			a.state.NodeName = n.Name
-			a.state.Country = n.Country
-			a.state.Flag = n.Flag
-			a.state.Ping = n.Ping
-			a.state.Protocol = n.Protocol
-			break
+	auto := id == autoNodeID
+	a.settings["autoServer"] = auto
+	a.settings["node"] = id
+	if auto {
+		a.setAutoDisplayLocked()
+	} else {
+		for _, n := range a.nodes {
+			if n.ID == id {
+				a.state.NodeName = n.Name
+				a.state.Country = n.Country
+				a.state.Flag = n.Flag
+				a.state.Ping = n.Ping
+				a.state.Protocol = n.Protocol
+				break
+			}
 		}
 	}
 	a.mu.Unlock()
@@ -569,8 +598,14 @@ func (a *App) connectGuarded(guard int) error {
 		return nil
 	}
 	seq := a.stopSeq
+	auto := a.autoModeLocked()
 	node := a.currentNodeLocked()
-	if node == nil || a.pickLinkLocked(node.ID) == "" {
+	var autoLinks []string
+	if auto {
+		autoLinks = a.autoLinksLocked()
+	}
+	noNode := node == nil || a.pickLinkLocked(node.ID) == ""
+	if (auto && len(autoLinks) == 0) || (!auto && noNode) {
 		last := strings.TrimSpace(a.state.LastError)
 		hasSession := a.state.HasSession
 		a.mu.Unlock()
@@ -585,12 +620,14 @@ func (a *App) connectGuarded(guard int) error {
 	opts := a.connectOptsLocked()
 	mode := opts.Mode
 
-	// Порядок перебора: выбранный узел, затем остальные (до трёх). Если узел
-	// поднялся, но трафик через него не идёт, клиент сам переходит к следующему —
-	// так подключение не превращается в «подключено, но интернета нет».
-	cand := []Node{*node}
+	// Порядок ручного перебора: выбранный узел, затем остальные (до трёх).
+	// Он же — запасной путь, если авто-конфиг не поднялся целиком.
+	var cand []Node
+	if node != nil {
+		cand = append(cand, *node)
+	}
 	for _, n := range a.nodes {
-		if n.ID != node.ID && len(cand) < 3 {
+		if (node == nil || n.ID != node.ID) && len(cand) < 3 {
 			cand = append(cand, n)
 		}
 	}
@@ -602,6 +639,63 @@ func (a *App) connectGuarded(guard int) error {
 	a.traySet(trayWait, "")
 
 	var firstErr error
+
+	// Авто-режим: один транспорт со всеми узлами. Xray observatory сам
+	// проверяет задержки и направляет новые соединения на живой узел; при
+	// падении локации TUN и sing-box не пересоздаются.
+	if auto && len(autoLinks) > 0 {
+		var lastErr error
+		for attempt := 0; attempt < 2; attempt++ {
+			if attempt > 0 {
+				coreLogf("клиент: авто-режим — повторный запуск транспорта")
+				time.Sleep(500 * time.Millisecond)
+			}
+			err := a.engine.connectLinks(autoLinks, opts)
+			if err != nil {
+				lastErr = err
+				a.engine.note(fmt.Sprintf("авто-режим (попытка %d): %v", attempt+1, err))
+				if errors.Is(err, errXrayStuck) {
+					break
+				}
+				continue
+			}
+			perr := probeTunnelNode(10 * time.Second)
+			if perr == nil {
+				a.mu.Lock()
+				if seq != a.stopSeq {
+					a.state.Connecting = false
+					a.state.Connected = false
+					a.mu.Unlock()
+					a.engine.stop()
+					return nil
+				}
+				a.setAutoDisplayLocked()
+				a.state.Connecting = false
+				a.state.Connected = true
+				a.state.SessionStart = time.Now().Unix()
+				a.state.Mode = mode
+				a.state.LastError = ""
+				a.restarts = nil
+				uuid := ""
+				if v, e := core.ParseVLESS(autoLinks[0]); e == nil {
+					uuid = v.UUID
+				}
+				a.mu.Unlock()
+				a.startTraffic()
+				if uuid != "" {
+					a.startSession(uuid, autoNodeID, "auto")
+				}
+				coreLogf("клиент: авто-режим подключён (%d узлов, %d транспортов)", len(a.nodes), len(autoLinks))
+				a.traySet(trayOn, a.GetState().NodeName)
+				return nil
+			}
+			lastErr = perr
+			a.engine.note(fmt.Sprintf("авто-режим (попытка %d): проверка трафика не прошла: %v", attempt+1, perr))
+			a.engine.stop()
+		}
+		firstErr = lastErr
+	}
+
 	for i, n := range cand {
 		a.mu.Lock()
 		// Пока проверяли узлы, пользователь мог нажать «Отключить».
@@ -628,7 +722,7 @@ func (a *App) connectGuarded(guard int) error {
 		}
 		err := a.engine.connect(&n, link, opts)
 		if err == nil {
-			if perr := probeTunnelNode(2 * time.Second); perr != nil {
+			if perr := probeTunnelNode(6 * time.Second); perr != nil {
 				a.engine.stop()
 				err = perr
 			}
@@ -666,12 +760,18 @@ func (a *App) connectGuarded(guard int) error {
 		}
 		a.state.Connecting = false
 		a.state.Connected = true
-		a.state.NodeID = n.ID
-		a.state.NodeName = n.Name
-		a.state.Country = n.Country
-		a.state.Flag = n.Flag
-		a.state.Ping = n.Ping
-		a.state.Protocol = n.Protocol
+		if auto {
+			// Транспорт поднят по конкретному узлу, но пользователь выбрал
+			// «Авто»: оставляем режим и показываем быстрейшую локацию.
+			a.setAutoDisplayLocked()
+		} else {
+			a.state.NodeID = n.ID
+			a.state.NodeName = n.Name
+			a.state.Country = n.Country
+			a.state.Flag = n.Flag
+			a.state.Ping = n.Ping
+			a.state.Protocol = n.Protocol
+		}
 		a.state.SessionStart = time.Now().Unix()
 		a.state.Mode = mode
 		a.state.LastError = ""
@@ -680,14 +780,18 @@ func (a *App) connectGuarded(guard int) error {
 		// в лимит и оставлял человека без туннеля до перезапуска программы.
 		a.restarts = nil
 		a.mu.Unlock()
-		if i > 0 {
+		if i > 0 && !auto {
 			// Запоминаем рабочий узел, чтобы в следующий раз не перебирать заново.
 			a.saveSplitNode(n.ID)
 			a.pushState()
 		}
 		a.startTraffic()
 		if v, err := core.ParseVLESS(link); err == nil {
-			a.startSession(v.UUID, n.ID, n.Protocol)
+			sessionNode, sessionProto := n.ID, n.Protocol
+			if auto {
+				sessionNode, sessionProto = autoNodeID, "auto"
+			}
+			a.startSession(v.UUID, sessionNode, sessionProto)
 		}
 		coreLogf("клиент: подключение установлено (%s)", n.Name)
 		a.traySet(trayOn, n.Name)
@@ -738,7 +842,23 @@ func endpointReachable(link string, timeout time.Duration) error {
 // приложения» (обычный запрос из процесса JBVPN там ушёл бы напрямую).
 func probeTunnelNode(timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
+	// Сначала быстрый TCP-тест через SOCKS Xray: рукопожатие и CONNECT
+	// занимают доли секунды и не зависят от HTTP/TLS до внешнего сайта.
+	if err := probeSocksDial(2 * time.Second); err == nil {
+		return nil
+	}
+	// Затем проверяем сам SOCKS HTTP-запросом: он показывает, что balancer
+	// выбрал живой узел.
+	if err := probeViaSocks(3 * time.Second); err == nil {
+		return nil
+	}
+
 	var last error
+	// Два независимых адреса: один может быть недоступен через конкретный узел.
+	targets := []string{
+		"http://www.gstatic.com/generate_204",
+		"http://cp.cloudflare.com/generate_204",
+	}
 	for {
 		left := time.Until(deadline)
 		if left <= 0 {
@@ -747,11 +867,20 @@ func probeTunnelNode(timeout time.Duration) error {
 		if left > 2*time.Second {
 			left = 2 * time.Second
 		}
-		last = probeTunnelOnce(left)
-		if last == nil {
-			return nil
+		for _, target := range targets {
+			last = probeTunnelURL(left, target)
+			if last == nil {
+				return nil
+			}
+			if time.Now().After(deadline) {
+				break
+			}
 		}
 		time.Sleep(250 * time.Millisecond)
+	}
+	// Последний шанс: socks мог подняться, пока мы ждали Clash API.
+	if err := probeViaSocks(2 * time.Second); err == nil {
+		return nil
 	}
 	if last == nil {
 		last = errors.New("нет ответа от ядра")
@@ -760,9 +889,13 @@ func probeTunnelNode(timeout time.Duration) error {
 }
 
 func probeTunnelOnce(timeout time.Duration) error {
+	return probeTunnelURL(timeout, "http://www.gstatic.com/generate_204")
+}
+
+func probeTunnelURL(timeout time.Duration, target string) error {
 	ms := timeout.Milliseconds()
 	u := fmt.Sprintf("http://127.0.0.1:%d/proxies/proxy/delay?url=%s&timeout=%d",
-		core.ClashPort, url.QueryEscape("http://www.gstatic.com/generate_204"), ms)
+		core.ClashPort, url.QueryEscape(target), ms)
 	req, err := http.NewRequest(http.MethodGet, u, nil)
 	if err != nil {
 		return err
@@ -788,6 +921,97 @@ func probeTunnelOnce(timeout time.Duration) error {
 	}
 	return nil
 }
+
+// probeSocksDial проверяет туннель минимальным SOCKS5-рукопожатием и
+// CONNECT к 1.1.1.1:443. Не ждёт HTTP/TLS и срабатывает за доли секунды.
+func probeSocksDial(timeout time.Duration) error {
+	c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", core.SocksPort), timeout)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(timeout))
+
+	// Приветствие: SOCKS5, один метод — без авторизации.
+	if _, err := c.Write([]byte{0x05, 0x01, 0x00}); err != nil {
+		return err
+	}
+	var hello [2]byte
+	if _, err := io.ReadFull(c, hello[:]); err != nil {
+		return err
+	}
+	if hello[0] != 0x05 || hello[1] != 0x00 {
+		return errors.New("socks: метод авторизации отклонён")
+	}
+
+	// CONNECT 1.1.1.1:443 (IPv4, порт 0x01BB).
+	req := []byte{0x05, 0x01, 0x00, 0x01, 1, 1, 1, 1, 0x01, 0xBB}
+	if _, err := c.Write(req); err != nil {
+		return err
+	}
+	var head [4]byte
+	if _, err := io.ReadFull(c, head[:]); err != nil {
+		return err
+	}
+	if head[1] != 0x00 {
+		return fmt.Errorf("socks: CONNECT отклонён (код %d)", head[1])
+	}
+	switch head[3] {
+	case 0x01: // IPv4
+		_, err = io.ReadFull(c, make([]byte, 6))
+	case 0x04: // IPv6
+		_, err = io.ReadFull(c, make([]byte, 18))
+	case 0x03: // домен
+		var l [1]byte
+		if _, err = io.ReadFull(c, l[:]); err == nil {
+			_, err = io.ReadFull(c, make([]byte, int(l[0])+2))
+		}
+	default:
+		return fmt.Errorf("socks: неизвестный тип адреса %d", head[3])
+	}
+	return err
+}
+
+// probeViaSocks проверяет туннель напрямую через локальный SOCKS Xray.
+// Нужен как резерв, если Clash API sing-box ещё не поднялся или подвис.
+func probeViaSocks(timeout time.Duration) error {
+	pu, err := url.Parse(fmt.Sprintf("socks5://127.0.0.1:%d", core.SocksPort))
+	if err != nil {
+		return err
+	}
+	tr := &http.Transport{
+		Proxy:             http.ProxyURL(pu),
+		DisableKeepAlives: true,
+	}
+	deadline := time.Now().Add(timeout)
+	var last error
+	for _, target := range []string{
+		"http://www.gstatic.com/generate_204",
+		"http://cp.cloudflare.com/generate_204",
+	} {
+		left := time.Until(deadline)
+		if left <= 0 {
+			break
+		}
+		c := &http.Client{Transport: tr, Timeout: left}
+		resp, err := c.Get(target)
+		if err != nil {
+			last = err
+			continue
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 512))
+		resp.Body.Close()
+		if resp.StatusCode >= 200 && resp.StatusCode < 400 {
+			return nil
+		}
+		last = fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	if last == nil {
+		last = errors.New("socks не ответил")
+	}
+	return last
+}
+
 func (a *App) Disconnect() error {
 	// Сначала помечаем туннель выключенным и увеличиваем stopSeq. Сторож ядра
 	// мог уже запустить переподключение — по новому номеру он поймёт, что это
@@ -1082,7 +1306,8 @@ func (a *App) OpenURL(raw string) error {
 }
 
 func (a *App) OpenSupport() {
-	_ = a.OpenURL("https://t.me/VPN_JB_bot?start=support")
+	// Telegram в РФ часто недоступен, поэтому основной канал — почта поддержки.
+	a.OpenSupportEmail()
 }
 
 func (a *App) OpenSupportEmail() {
@@ -1095,16 +1320,33 @@ func (a *App) OpenDownload() {
 	_ = a.OpenURL("https://jbvpn.ru/download.html")
 }
 
-// Diagnostics собирает понятный отчёт: версия, аккаунт, режим, узел, ошибка,
-// состояние ядер/TUN/портов и хвост лога без UUID/секретов.
-func (a *App) Diagnostics() string {
+// Diagnostics — отчёт для пользователя: IP узлов, порты, ссылки и ключи скрыты.
+func (a *App) Diagnostics() string { return a.diagnosticsReport(true) }
+
+// diagnosticsFull — полный отчёт для поддержки: с адресами узлов и деталями.
+// Наружу он не показывается и не сохраняется, уходит только через API поддержки.
+func (a *App) diagnosticsFull() string { return a.diagnosticsReport(false) }
+
+func (a *App) diagnosticsReport(redact bool) string {
 	a.mu.Lock()
 	st := a.state
 	nodes := append([]Node(nil), a.nodes...)
 	email := st.Email
 	splitMode, _ := a.settings["splitMode"].(string)
 	selected := len(a.selectedAppsLocked())
+	autoOn, _ := a.settings["autoServer"].(bool)
+	autoFailover, _ := a.settings["autoFailover"].(bool)
+	probeSec := settingNum(a.settings["probeIntervalSec"])
+	autoLinks := 0
+	if autoOn {
+		autoLinks = len(a.autoLinksLocked())
+	}
 	a.mu.Unlock()
+
+	emailOut := email
+	if redact {
+		emailOut = maskEmail(email)
+	}
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "JB VPN Windows — диагностика\n")
@@ -1115,7 +1357,7 @@ func (a *App) Diagnostics() string {
 			fmt.Fprintf(&b, "Windows: %s\n", line)
 		}
 	}
-	fmt.Fprintf(&b, "Аккаунт: %s\n", email)
+	fmt.Fprintf(&b, "Аккаунт: %s\n", emailOut)
 	fmt.Fprintf(&b, "Тариф: %s, до %s\n", st.Plan, st.Expires)
 	fmt.Fprintf(&b, "Режим: %s, узел: %s (%s)\n", st.Mode, st.NodeName, st.NodeID)
 	fmt.Fprintf(&b, "Состояние: connected=%v connecting=%v hasSession=%v hasKey=%v\n",
@@ -1125,8 +1367,14 @@ func (a *App) Diagnostics() string {
 	}
 	fmt.Fprintf(&b, "Узлов: %d\n", len(nodes))
 	for _, n := range nodes {
-		fmt.Fprintf(&b, "  - %s (%s) %s:%d ping=%d\n", n.Name, n.ID, n.Host, n.Port, n.Ping)
+		if redact {
+			fmt.Fprintf(&b, "  - %s (%s): ping=%d\n", n.Name, n.ID, n.Ping)
+		} else {
+			fmt.Fprintf(&b, "  - %s (%s) %s:%d ping=%d\n", n.Name, n.ID, n.Host, n.Port, n.Ping)
+		}
 	}
+	fmt.Fprintf(&b, "Авто-режим: %v, failover=%v, проверка=%d с, транспортов=%d\n",
+		autoOn, autoFailover, probeSec, autoLinks)
 	fmt.Fprintf(&b, "Раздельный туннель: режим=%s, приложений=%d\n", splitMode, selected)
 
 	fmt.Fprintf(&b, "xray.exe: %v\n", processAlive("xray.exe"))
@@ -1141,8 +1389,43 @@ func (a *App) Diagnostics() string {
 
 	fmt.Fprintf(&b, "\nВердикт: %s\n", diagVerdict(st, len(nodes)))
 	b.WriteString("\nПоследние строки лога:\n")
-	b.WriteString(diagLogTail(50))
-	return b.String()
+	b.WriteString(diagLogTail(50, redact))
+	out := b.String()
+	if redact {
+		out = redactDiag(out)
+	}
+	return out
+}
+
+// SendDiagnostics отправляет полный отчёт в поддержку через наш API, а
+// пользователю оставляет только обезличенную копию файла. Telegram не нужен.
+func (a *App) SendDiagnostics() (string, error) {
+	path, err := a.SaveDiagnostics()
+	if err != nil {
+		return "", err
+	}
+	a.mu.Lock()
+	sess := a.session
+	st := a.state
+	a.mu.Unlock()
+	if sess == nil || strings.TrimSpace(sess.Token) == "" {
+		return path, errors.New("отчёт сохранён, но для автоматической отправки нужен вход в аккаунт. Пришлите файл на support@jbvpn.ru")
+	}
+	body := map[string]any{
+		"version": appVersion,
+		"device":  "Windows PC",
+		"os":      "Windows",
+		"node":    st.NodeName,
+		"message": "Диагностика JB VPN Windows (кнопка «Отправить в поддержку»)",
+		"body":    a.diagnosticsFull(),
+	}
+	id, err := NewAPI().WithToken(sess.Token).SendReport(body)
+	if err != nil {
+		coreLogf("клиент: диагностика не отправлена: %v", err)
+		return path, fmt.Errorf("отчёт сохранён: %s. Автоматически отправить не удалось (%v) — пришлите файл на support@jbvpn.ru", path, err)
+	}
+	coreLogf("клиент: диагностика отправлена в поддержку, отчёт #%d", id)
+	return fmt.Sprintf("Отчёт #%d отправлен в поддержку. Обезличенная копия сохранена: %s", id, path), nil
 }
 
 func diagVerdict(st State, nodeCount int) string {
@@ -1151,15 +1434,15 @@ func diagVerdict(st State, nodeCount int) string {
 	case strings.Contains(low, "слот") || strings.Contains(low, "устройств"):
 		return "занят слот устройства. Откройте личный кабинет → «Устройства», отвяжите любое устройство и подключитесь снова."
 	case strings.Contains(low, "xray") && strings.Contains(low, "завис"):
-		return "ядро xray зависло. Перезагрузите компьютер; если повторится — отправьте этот файл в поддержку."
+		return "ядро xray зависло. Перезагрузите компьютер; если повторится — нажмите «Отправить в поддержку»."
 	case strings.Contains(low, "сервер не вернул узлы") || nodeCount == 0:
-		return "сервер не вернул список узлов. Проверьте подписку и слот в кабинете; если не помогает — отправьте файл в поддержку."
+		return "сервер не вернул список узлов. Проверьте подписку и слот в кабинете; если не помогает — нажмите «Отправить в поддержку»."
 	case !st.HasSession && !st.HasKey:
 		return "нет входа в аккаунт или ключа. Войдите в аккаунт и повторите подключение."
 	case st.Connected:
 		return "подключение активно. Если IP не меняется — проверьте раздельный туннель и антивирус."
 	default:
-		return "подключение не активно; пришлите файл в поддержку, если ошибка повторяется."
+		return "подключение не активно; нажмите «Отправить в поддержку», если ошибка повторяется."
 	}
 }
 
@@ -1172,7 +1455,38 @@ func diagPortOpen(port int) bool {
 	return true
 }
 
-func diagLogTail(maxLines int) string {
+var (
+	reDiagLink = regexp.MustCompile(`(?i)vless://[^\s"']+`)
+	reDiagUUID = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
+	reDiagSec  = regexp.MustCompile(`(?i)\b(token|password|pass|secret|auth|key)\s*=\s*[^ \t\r\n]+`)
+	reDiagIPv4 = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
+	reDiagIPv6 = regexp.MustCompile(`(?i)(?:\b(?:[0-9a-f]{1,4}:){2,7}:(?:[0-9a-f]{1,4})?\b|\b(?:[0-9a-f]{1,4}:){3,7}[0-9a-f]{1,4}\b)`)
+)
+
+func redactDiag(s string) string {
+	s = reDiagLink.ReplaceAllString(s, "<ссылка>")
+	s = reDiagUUID.ReplaceAllString(s, "<uuid>")
+	s = reDiagSec.ReplaceAllString(s, "$1=<скрыто>")
+	s = reDiagIPv4.ReplaceAllString(s, "***.***.***.***")
+	s = reDiagIPv6.ReplaceAllString(s, "<ipv6>")
+	return s
+}
+
+func maskEmail(s string) string {
+	at := strings.LastIndex(s, "@")
+	if at <= 0 {
+		return s
+	}
+	name := s[:at]
+	if len(name) > 1 {
+		name = name[:1] + "***"
+	} else {
+		name = "***"
+	}
+	return name + s[at:]
+}
+
+func diagLogTail(maxLines int, redact bool) string {
 	data, err := os.ReadFile(logPath())
 	if err != nil {
 		return "лог недоступен: " + err.Error()
@@ -1183,9 +1497,9 @@ func diagLogTail(maxLines int) string {
 		lines = lines[len(lines)-maxLines:]
 	}
 	text = strings.Join(lines, "\n")
-	// Не отправляем в поддержку UUID, токены и пароли.
-	text = regexp.MustCompile(`(?i)(token|password|pass|secret)=[^ \t\r\n]+`).ReplaceAllString(text, "$1=<скрыто>")
-	text = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`).ReplaceAllString(text, "<uuid>")
+	if redact {
+		text = redactDiag(text)
+	}
 	return text
 }
 
@@ -1213,15 +1527,10 @@ func (a *App) SaveDiagnostics() (string, error) {
 	return path, nil
 }
 
-// ShareDiagnostics сохраняет файл, копирует путь в буфер и открывает чат
-// поддержки. Пользователю остаётся прикрепить файл в чат.
+// ShareDiagnostics оставлен для совместимости со старым интерфейсом:
+// теперь это отправка на наш API, а не открытие Telegram.
 func (a *App) ShareDiagnostics() (string, error) {
-	path, err := a.SaveDiagnostics()
-	if err != nil {
-		return "", err
-	}
-	a.OpenSupport()
-	return path, nil
+	return a.SendDiagnostics()
 }
 
 func (a *App) OpenDiagnosticsFolder() error {
@@ -1462,18 +1771,8 @@ func (a *App) WinClose() {
 
 // ---------- внутреннее ----------
 
-func (a *App) currentNodeLocked() *Node {
-	if len(a.nodes) == 0 {
-		return nil
-	}
-	if a.state.NodeID != "" {
-		for i := range a.nodes {
-			if a.nodes[i].ID == a.state.NodeID {
-				return &a.nodes[i]
-			}
-		}
-	}
-	// Без явного выбора — лучший по пингу среди доступных.
+// fastestNodeLocked — живой узел с наименьшим пингом. Вызывать под a.mu.
+func (a *App) fastestNodeLocked() *Node {
 	best := -1
 	for i := range a.nodes {
 		if !a.nodes[i].Online {
@@ -1483,10 +1782,112 @@ func (a *App) currentNodeLocked() *Node {
 			best = i
 		}
 	}
+	if best < 0 && len(a.nodes) > 0 {
+		best = 0
+	}
 	if best < 0 {
-		return &a.nodes[0]
+		return nil
 	}
 	return &a.nodes[best]
+}
+
+// setAutoDisplayLocked показывает в карточке «Авто» быстрейшую локацию.
+// Вызывать под a.mu.
+func (a *App) setAutoDisplayLocked() {
+	a.state.NodeName = "Авто"
+	a.state.Country = "быстрейшая локация"
+	a.state.Flag = "⚡"
+	a.state.Protocol = "Авто · failover"
+	a.state.Ping = 0
+	if best := a.fastestNodeLocked(); best != nil {
+		a.state.NodeName = "Авто · " + best.Name
+		a.state.Country = best.Country
+		a.state.Flag = best.Flag
+		a.state.Ping = best.Ping
+	}
+}
+
+// autoModeLocked — включён ли авто-режим (псевдо-узел «Авто»).
+func (a *App) autoModeLocked() bool {
+	if a.state.NodeID == autoNodeID {
+		return true
+	}
+	on, _ := a.settings["autoServer"].(bool)
+	return on && a.state.NodeID == ""
+}
+
+// autoLinksLocked собирает ссылки всех локаций для авто-режима. Если протокол
+// не задан вручную, берём и Reality, и WS: так блокировка одного транспорта
+// не оставляет пользователя без VPN.
+func (a *App) autoLinksLocked() []string {
+	proto, _ := a.settings["proto"].(string)
+	ns := make([]Node, len(a.nodes))
+	copy(ns, a.nodes)
+	sort.SliceStable(ns, func(i, j int) bool {
+		pi, pj := ns[i].Ping, ns[j].Ping
+		if pi <= 0 {
+			pi = 1 << 30
+		}
+		if pj <= 0 {
+			pj = 1 << 30
+		}
+		return pi < pj
+	})
+	seen := map[string]bool{}
+	out := make([]string, 0, len(ns)*2)
+	add := func(s string) {
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	for _, n := range ns {
+		switch proto {
+		case "vless":
+			add(a.links[n.ID])
+		case "ws":
+			add(a.linksWS[n.ID])
+		default:
+			add(a.links[n.ID])
+			add(a.linksWS[n.ID])
+		}
+	}
+	return out
+}
+
+// currentLinksLocked — ссылки для мягкого перезапуска транспорта после смены
+// сети. В авто-режиме это все узлы, при ручном выборе — выбранный и его WS.
+func (a *App) currentLinksLocked() []string {
+	if a.autoModeLocked() {
+		return a.autoLinksLocked()
+	}
+	link := a.pickLinkLocked(a.state.NodeID)
+	if link == "" {
+		return nil
+	}
+	out := []string{link}
+	if ws := a.linksWS[a.state.NodeID]; ws != "" && ws != link {
+		out = append(out, ws)
+	}
+	return out
+}
+
+func (a *App) currentNodeLocked() *Node {
+	if len(a.nodes) == 0 {
+		return nil
+	}
+	if a.state.NodeID != "" && a.state.NodeID != autoNodeID {
+		for i := range a.nodes {
+			if a.nodes[i].ID == a.state.NodeID {
+				return &a.nodes[i]
+			}
+		}
+	}
+	// Без явного выбора — лучший по пингу среди доступных.
+	if best := a.fastestNodeLocked(); best != nil {
+		return best
+	}
+	return nil
 }
 
 // splitModeLocked переводит режим интерфейса ("only"/"exclude") в термины

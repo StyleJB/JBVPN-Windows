@@ -53,6 +53,12 @@ type engOpts struct {
 	// Stack — стек TUN, который пользователь выбрал в настройках
 	// ("system" или "gvisor"); пусто — авто (system, затем gvisor).
 	Stack string
+	// ProbeInterval — как часто Xray проверяет узлы авто-режима (секунды).
+	// 0 — значение по умолчанию (10 с).
+	ProbeInterval int
+	// ProbeTimeout — запас на одну проверку узла (секунды), используется
+	// клиентским сторожем и диагностикой.
+	ProbeTimeout int
 }
 
 // engine держит оба ядра и умеет поднимать их в нужной комбинации.
@@ -76,6 +82,10 @@ type engine struct {
 	xrayCmd *exec.Cmd
 	xrayExe string
 	xrayCfg string
+	// xrayLinks — ссылки, из которых собран текущий транспорт. В авто-режиме
+	// их несколько: при смене сети пересобираем конфиг со всеми узлами, а не
+	// привязываемся к одному.
+	xrayLinks []string
 }
 
 // errXrayStuck — ядро зависло так, что его не убивает даже taskkill.
@@ -91,6 +101,16 @@ func (e *engine) connect(n *Node, link string, o engOpts) error {
 	if link == "" {
 		return errors.New("у узла нет ссылки подключения")
 	}
+	return e.connectLinks([]string{link}, o)
+}
+
+// connectLinks поднимает транспорт из одной или нескольких ссылок. Несколько
+// ссылок — авто-режим: Xray сам проверяет узлы и переключает новые соединения
+// на живой/быстрый, не пересоздавая TUN.
+func (e *engine) connectLinks(links []string, o engOpts) error {
+	if len(links) == 0 {
+		return errors.New("у узла нет ссылки подключения")
+	}
 	if o.Mode == "" {
 		o.Mode = modeMixed
 	}
@@ -98,11 +118,30 @@ func (e *engine) connect(n *Node, link string, o engOpts) error {
 		return errNeedAdmin
 	}
 
-	v, err := core.ParseVLESS(link)
-	if err != nil {
-		return fmt.Errorf("не удалось разобрать ссылку узла: %w", err)
+	vs := make([]*core.VLESS, 0, len(links))
+	ips := make([]string, 0, len(links))
+	hosts := make([]string, 0, len(links))
+	valid := make([]string, 0, len(links))
+	var firstErr error
+	for _, link := range links {
+		v, err := core.ParseVLESS(link)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		vs = append(vs, v)
+		ips = append(ips, core.ResolveHost(v.Host))
+		hosts = append(hosts, v.Host)
+		valid = append(valid, link)
 	}
-	hostIP := core.ResolveHost(v.Host)
+	if len(vs) == 0 {
+		if firstErr != nil {
+			return fmt.Errorf("не удалось разобрать ссылку узла: %w", firstErr)
+		}
+		return errors.New("у узла нет ссылки подключения")
+	}
 
 	sp := &core.SplitConfig{
 		Enabled:    len(o.Exes) > 0,
@@ -132,11 +171,11 @@ func (e *engine) connect(n *Node, link string, o engOpts) error {
 	case modeProxy:
 		// Даже «лёгкий» режим собираем цепочкой: транспорт у нас Xray (он
 		// проверен на всех узлах), sing-box только принимает прокси.
-		errRun = e.startChain(v, hostIP, sp, o, true, core.ModeProxy)
+		errRun = e.startChain(vs, valid, ips, hosts, sp, o, true, core.ModeProxy)
 	case modeTUN:
-		errRun = e.startChain(v, hostIP, sp, o, false, core.ModeTun)
+		errRun = e.startChain(vs, valid, ips, hosts, sp, o, false, core.ModeTun)
 	case modeMixed:
-		errRun = e.startChain(v, hostIP, sp, o, true, core.ModeTun)
+		errRun = e.startChain(vs, valid, ips, hosts, sp, o, true, core.ModeTun)
 	default:
 		return fmt.Errorf("неизвестный режим %q", o.Mode)
 	}
@@ -153,7 +192,7 @@ func (e *engine) connect(n *Node, link string, o engOpts) error {
 }
 
 // startChain — Xray как транспорт + sing-box как TUN/правила (и прокси в mixed).
-func (e *engine) startChain(v *core.VLESS, hostIP string, sp *core.SplitConfig, o engOpts, systemProxy bool, sbMode string) error {
+func (e *engine) startChain(vs []*core.VLESS, links []string, hostIPs, hostNames []string, sp *core.SplitConfig, o engOpts, systemProxy bool, sbMode string) error {
 	if !e.startMu.TryLock() {
 		return errors.New("подключение уже выполняется")
 	}
@@ -162,7 +201,13 @@ func (e *engine) startChain(v *core.VLESS, hostIP string, sp *core.SplitConfig, 
 	if xray == "" {
 		return errors.New("не найдено ядро xray.exe рядом с программой — переустановите JB VPN")
 	}
-	xcfg, err := core.BuildXray(v, core.ModeProxy, hostIP)
+	var xcfg []byte
+	var err error
+	if len(vs) == 1 {
+		xcfg, err = core.BuildXray(vs[0], core.ModeProxy, hostIPs[0])
+	} else {
+		xcfg, err = core.BuildXrayMulti(vs, core.ModeProxy, hostIPs, o.ProbeInterval)
+	}
 	if err != nil {
 		return fmt.Errorf("не удалось собрать конфиг транспорта: %w", err)
 	}
@@ -176,6 +221,7 @@ func (e *engine) startChain(v *core.VLESS, hostIP string, sp *core.SplitConfig, 
 	}
 	e.mu.Lock()
 	e.xrayCmd, e.xrayExe, e.xrayCfg = xcmd, xray, xpath
+	e.xrayLinks = append([]string(nil), links...)
 	e.mu.Unlock()
 	// Любая ошибка ниже не должна оставлять xray сиротой: иначе следующие
 	// попытки будут стартовать поверх зависшего процесса и порт 10809
@@ -188,8 +234,10 @@ func (e *engine) startChain(v *core.VLESS, hostIP string, sp *core.SplitConfig, 
 		}
 	}()
 	// Ждём порт, но следим и за процессом: если Xray упал (битая ссылка,
-	// занят порт), незачем ждать все 15 секунд — сразу показываем причину.
-	if ok, why := e.waitReady(core.SocksPort, 10*time.Second, xcmd); !ok {
+	// занят порт), незачем ждать все 25 секунд — сразу показываем причину.
+	// 25 с — запас на первый запуск после установки: антивирус может
+	// сканировать xray.exe несколько секунд, и старые 10 с не хватало.
+	if ok, why := e.waitReady(core.SocksPort, 25*time.Second, xcmd); !ok {
 		e.killOne(xcmd)
 		waitNoProcess("xray.exe", 2*time.Second)
 		if processAlive("xray.exe") {
@@ -249,7 +297,7 @@ func (e *engine) startChain(v *core.VLESS, hostIP string, sp *core.SplitConfig, 
 	for _, stack := range stacks {
 		iface := core.TunInterfaceName()
 		for try := 0; ; try++ {
-			cfg, err := core.BuildSingBoxChainedStack(sbMode, sp, stack, hostIP, v.Host)
+			cfg, err := core.BuildSingBoxChainedStackMulti(sbMode, sp, stack, hostIPs, hostNames)
 			if err != nil {
 				return fmt.Errorf("не удалось собрать конфиг туннеля: %w", err)
 			}
@@ -270,6 +318,28 @@ func (e *engine) startChain(v *core.VLESS, hostIP string, sp *core.SplitConfig, 
 				tail := tailSince(soff, 20)
 				why = w + ". " + tail
 				e.note("стек " + stack + " не поднялся: " + w)
+				// Даже без «already exists» Wintun может зависнуть на старом
+				// имени: адаптера уже не видно в PnP, а драйвер всё ещё держит
+				// его внутри. В этом случае помогает только новое имя.
+				if sbMode != core.ModeProxy && try < 2 && !tunNameConflict(tail) {
+					if msg := repairTunAdapter(iface); msg != "" {
+						e.note("TUN: " + iface + ": " + msg)
+					}
+					n := freshTunName()
+					if n == "" || n == iface {
+						n = nextTunName(iface)
+					}
+					if n != "" {
+						e.note("TUN: " + iface + " не открылся за отведённое время — пробую " + n)
+						core.SetTunInterfaceName(n)
+						e.mu.Lock()
+						e.tunName = n
+						e.mu.Unlock()
+						_ = repairTunAdapter(n)
+						iface = n
+						continue
+					}
+				}
 				// Wintun: «Cannot create a file when that file already exists» —
 				// имя адаптера занято остатком прошлой сессии. Это лечится не
 				// ожиданием, а другим именем: перезапускаем стек сразу.
@@ -306,6 +376,9 @@ func (e *engine) startChain(v *core.VLESS, hostIP string, sp *core.SplitConfig, 
 				e.note("стек " + stack + ": адаптер " + iface + " не появился")
 				break
 			}
+			// Clash API 19090 открывается чуть позже mixed-порта; проверка
+			// трафика сначала идёт через SOCKS Xray (см. probeTunnelNode),
+			// поэтому здесь не блокируем подключение ожиданием API.
 			e.mu.Lock()
 			e.stack = stack
 			e.mu.Unlock()
@@ -346,18 +419,47 @@ func (e *engine) startChain(v *core.VLESS, hostIP string, sp *core.SplitConfig, 
 // после смены сети: новый сокет до узла поднимается за секунду, маршруты и
 // системный прокси не пересоздаются.
 func (e *engine) retransport(link string, wait time.Duration) error {
+	return e.retransportLinks([]string{link}, wait)
+}
+
+// retransportLinks — то же, но для авто-режима: конфиг пересобирается со
+// всеми узлами, чтобы после смены Wi-Fi снова работал и failover.
+func (e *engine) retransportLinks(links []string, wait time.Duration) error {
 	e.mu.Lock()
 	exe, cfg, old := e.xrayExe, e.xrayCfg, e.xrayCmd
+	probeInterval := e.active.ProbeInterval
 	e.mu.Unlock()
 	if exe == "" || cfg == "" {
 		return errors.New("транспорт не запущен")
 	}
-
-	v, err := core.ParseVLESS(link)
-	if err != nil {
-		return fmt.Errorf("не удалось разобрать ссылку узла: %w", err)
+	// После установки/обновления антивирус может задерживать старт ядра.
+	// Не обрываем ожидание раньше 15 с, иначе TUN останется без транспорта.
+	if wait < 15*time.Second {
+		wait = 15 * time.Second
 	}
-	xcfg, err := core.BuildXray(v, core.ModeProxy, core.ResolveHost(v.Host))
+
+	vs := make([]*core.VLESS, 0, len(links))
+	ips := make([]string, 0, len(links))
+	valid := make([]string, 0, len(links))
+	for _, link := range links {
+		v, err := core.ParseVLESS(link)
+		if err != nil {
+			continue
+		}
+		vs = append(vs, v)
+		ips = append(ips, core.ResolveHost(v.Host))
+		valid = append(valid, link)
+	}
+	if len(vs) == 0 {
+		return errors.New("нет валидных ссылок для транспорта")
+	}
+	var xcfg []byte
+	var err error
+	if len(vs) == 1 {
+		xcfg, err = core.BuildXray(vs[0], core.ModeProxy, ips[0])
+	} else {
+		xcfg, err = core.BuildXrayMulti(vs, core.ModeProxy, ips, probeInterval)
+	}
 	if err != nil {
 		return fmt.Errorf("не удалось собрать конфиг транспорта: %w", err)
 	}
@@ -379,6 +481,7 @@ func (e *engine) retransport(link string, wait time.Duration) error {
 
 	e.mu.Lock()
 	e.xrayCmd = xcmd
+	e.xrayLinks = append([]string(nil), valid...)
 	e.mu.Unlock()
 	return nil
 }
@@ -455,7 +558,7 @@ func (e *engine) waitReady(port int, d time.Duration, cmd *exec.Cmd) (bool, stri
 // обрывалось на 15-й секунде, и подключение падало, хотя TUN вот-вот встал.
 func (e *engine) waitReadyTun(port int, cmd *exec.Cmd, logOff int64) (bool, string) {
 	const soft = 10 * time.Second // обычный старт
-	const hard = 25 * time.Second // залипший Wintun: быстрее уходим на новое имя
+	const hard = 18 * time.Second // залипший Wintun: быстрее уходим на новое имя
 	start := time.Now()
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	slow := false

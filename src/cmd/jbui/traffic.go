@@ -173,7 +173,7 @@ func (a *App) trafficLoop(gen int, stop chan struct{}) {
 			}
 		}
 		if ok && conns > 0 && now.Sub(lastChange) >= frozenLimit {
-			if perr := probeTunnelOnce(5 * time.Second); perr != nil {
+			if perr := probeTunnelNode(8 * time.Second); perr != nil {
 				reason = fmt.Sprintf("нет трафика %d с при %d соединениях (%v)",
 					int(frozenLimit.Seconds()), conns, perr)
 			} else {
@@ -233,6 +233,25 @@ func coreLogf(format string, args ...any) {
 	defer f.Close()
 	fmt.Fprintf(f, "[%s] клиент: "+format+"\n",
 		append([]any{time.Now().Format("15:04:05")}, args...)...)
+}
+
+// rotateLogIfNeeded не даёт журналу разрастаться до десятков мегабайт:
+// большой файл дольше открывается и активнее сканируется антивирусом.
+func rotateLogIfNeeded() {
+	const limit = 8 << 20 // 8 МБ
+	p := logPath()
+	st, err := os.Stat(p)
+	if err != nil || st.Size() < limit {
+		return
+	}
+	old := p + ".old"
+	_ = os.Remove(old)
+	if err := os.Rename(p, old); err != nil {
+		return
+	}
+	if f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+		_ = f.Close()
+	}
 }
 
 func mbits(bps int64) string {

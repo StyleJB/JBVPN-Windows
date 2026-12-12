@@ -107,6 +107,10 @@ func (a *App) connectOptsLocked() engOpts {
 		MTU:        mtu,
 		DNS:        dnsKey(dns),
 		Stack:      str(a.settings["stack"]),
+		// Интервал проверки узлов в авто-режиме. 10 с — компромисс: быстро
+		// замечаем упавший узел, но не гоняем лишний трафик.
+		ProbeInterval: int(settingNum(a.settings["probeIntervalSec"])),
+		ProbeTimeout:  int(settingNum(a.settings["probeTimeoutSec"])),
 	}
 }
 

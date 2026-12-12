@@ -89,6 +89,9 @@ func (a *App) PingAll() ([]Node, error) {
 			}
 		}
 	}
+	if a.state.NodeID == autoNodeID {
+		a.setAutoDisplayLocked()
+	}
 	out := make([]Node, len(a.nodes))
 	copy(out, a.nodes)
 	a.mu.Unlock()
