@@ -251,12 +251,9 @@ func (a *App) softReconnect(reason string) {
 
 	a.mu.Lock()
 	connected := a.state.Connected
-	nodeID := a.state.NodeID
-	link := ""
-	ws := ""
+	var links []string
 	if connected {
-		link = a.pickLinkLocked(nodeID)
-		ws = a.linksWS[nodeID]
+		links = a.currentLinksLocked()
 	}
 	a.mu.Unlock()
 
@@ -264,11 +261,19 @@ func (a *App) softReconnect(reason string) {
 		return
 	}
 
+	// Wi-Fi может «мигать»: интерфейс то поднимается, то падает. Если сети
+	// нет, перезапуск транспорта только засоряет журнал и рвёт уже открытые
+	// соединения. Ждём, пока вернётся маршрут хотя бы до одного узла.
+	if !waitEndpoint(links, 12*time.Second) {
+		coreLogf("сеть ещё не вернулась — транспорт не трогаю, жду интерфейс")
+		return
+	}
+
 	coreLogf("сеть изменилась — мягко перезапускаю транспорт")
 
-	if link != "" {
-		if err := a.engine.retransport(link, 5*time.Second); err == nil {
-			coreLogf("транспорт поднят заново без пересоздания TUN")
+	if len(links) > 0 {
+		if err := a.engine.retransportLinks(links, 7*time.Second); err == nil {
+			coreLogf("транспорт поднят заново без пересоздания TUN (%d узлов)", len(links))
 			a.mu.Lock()
 			a.state.LastError = ""
 			a.mu.Unlock()
@@ -279,16 +284,25 @@ func (a *App) softReconnect(reason string) {
 		}
 	}
 
-	if ws != "" && ws != link {
-		if err := a.engine.retransport(ws, 6*time.Second); err == nil {
-			coreLogf("транспорт поднят по WS после смены сети")
-			a.mu.Lock()
-			a.state.LastError = ""
-			a.mu.Unlock()
-			a.pushState()
-			return
-		}
-	}
-
 	a.restartCore(reason)
+}
+
+// waitEndpoint ждёт, пока хотя бы один узел станет доступен напрямую.
+// Это дешёвая проверка «интернет вернулся», не трогающая TUN.
+func waitEndpoint(links []string, timeout time.Duration) bool {
+	if len(links) == 0 {
+		return true
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		for _, link := range links {
+			if endpointReachable(link, 1500*time.Millisecond) == nil {
+				return true
+			}
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(time.Second)
+	}
 }

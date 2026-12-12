@@ -328,9 +328,11 @@ async function pickNode(id) {
   const a = App();
   if (!a) return;
   if (id === '__auto') {
-    const best = fastestNode();
-    if (!best) { toast('Нет доступных узлов для автовыбора.'); return; }
-    id = best.id;
+    state.nodeId = '__auto';
+    syncNodeMarks();
+    try { await a.SelectNode('__auto'); } catch (e) { console.warn(e); }
+    try { renderState(await a.GetState()); } catch (e) { console.warn(e); }
+    return;
   }
   state.nodeId = id;
   syncNodeMarks();
@@ -353,9 +355,9 @@ function renderNodes(list) {
 
   const best = fastestNode();
   strip.innerHTML = (best ? `
-    <div class="node auto" data-id="__auto" title="Выбрать узел с лучшим пингом">
+    <div class="node auto" data-id="__auto" title="Быстрейшая локация + автоматическое переключение при сбое">
       <div class="top"><span class="flag">⚡</span><span class="nm">Авто</span><span class="pg">${best.ping ? best.ping + ' мс' : '—'}</span></div>
-      <div class="cty">Быстрейший узел сейчас</div>
+      <div class="cty">Быстрейшая локация · failover</div>
       <div class="autoline"><i></i><i></i><i></i></div>
       <span class="automark">УМНО</span>
     </div>` : '') + nodes.map(n => `
@@ -397,8 +399,10 @@ function renderMap() {
     if (caption) caption.textContent = 'Нет узлов';
     return;
   }
-  const selectedId = state.nodeId && nodes.some(n => n.id === state.nodeId)
-    ? state.nodeId : (nodes[0] && nodes[0].id);
+  const autoPick = state.nodeId === '__auto' ? fastestNode() : null;
+  const selectedId = autoPick ? autoPick.id
+    : state.nodeId && nodes.some(n => n.id === state.nodeId) ? state.nodeId
+      : (nodes[0] && nodes[0].id);
   const selected = nodes.find(n => n.id === selectedId) || nodes[0];
   const pos = nodeMapPos(selected);
   if (caption) caption.textContent = selected.name + (selected.country ? ' · ' + selected.country : '');
@@ -922,10 +926,18 @@ function wireActions() {
   const diagSupport = $('#diag-support');
   if (diagSupport) {
     diagSupport.onclick = async () => {
+      diagSupport.disabled = true;
+      const old = diagSupport.textContent;
+      diagSupport.textContent = 'Отправляю…';
       try {
-        const path = await a.ShareDiagnostics();
-        toast('Файл сохранён: ' + path + '. Прикрепите его в чат поддержки.');
-      } catch (e) { toast('Не удалось отправить: ' + String(e && e.message ? e.message : e)); }
+        const msg = await a.SendDiagnostics();
+        toast(msg);
+      } catch (e) {
+        toast(String(e && e.message ? e.message : e));
+      } finally {
+        diagSupport.disabled = false;
+        diagSupport.textContent = old;
+      }
     };
   }
   const diagEmail = $('#diag-email');

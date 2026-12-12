@@ -185,6 +185,28 @@ func BuildXray(v *VLESS, mode, hostIP string) ([]byte, error) {
 // BuildXrayOpts — как BuildXray, но с возможностью отключить WFP-фильтры утечек
 // (на некоторых машинах они не ставятся, тогда TUN запускается без них).
 func BuildXrayOpts(v *VLESS, mode, hostIP string, leakProtect bool) ([]byte, error) {
+	return buildXray([]*VLESS{v}, []string{hostIP}, mode, leakProtect, 0)
+}
+
+// BuildXrayMulti собирает конфиг с несколькими исходящими и balancer'ом
+// leastPing: Xray сам проверяет узлы через observatory и направляет новые
+// соединения на самый быстрый живой. Старые соединения к упавшему узлу могут
+// оборваться — это ограничение TCP, а не клиента; TUN и sing-box при этом
+// не перезапускаются.
+func BuildXrayMulti(vs []*VLESS, mode string, hostIPs []string, probeIntervalSec int) ([]byte, error) {
+	if len(vs) == 0 {
+		return nil, fmt.Errorf("нет узлов для автовыбора")
+	}
+	if probeIntervalSec <= 0 {
+		probeIntervalSec = 10
+	}
+	return buildXray(vs, hostIPs, mode, true, probeIntervalSec)
+}
+
+func buildXray(vs []*VLESS, hostIPs []string, mode string, leakProtect bool, probeIntervalSec int) ([]byte, error) {
+	if len(vs) == 0 {
+		return nil, fmt.Errorf("нет узлов для подключения")
+	}
 	// AsIs: домены не резолвятся локально, их разрешает узел. Иначе при
 	// сломанном/подменённом DNS в логе сыпется «lookup ...: no such host»
 	// и часть сайтов не открывается даже при живом туннеле.
@@ -211,65 +233,59 @@ func BuildXrayOpts(v *VLESS, mode, hostIP string, leakProtect bool) ([]byte, err
 		},
 	}
 
-	stream := map[string]any{
-		"network":  v.Network,
-		"security": v.Security,
-	}
-	if v.Network == "ws" {
-		ws := map[string]any{"path": v.WSPath}
-		if v.WSHost != "" {
-			ws["headers"] = map[string]any{"Host": v.WSHost}
+	multi := len(vs) > 1
+	outbounds := make([]any, 0, len(vs)+4)
+	tags := make([]string, 0, len(vs))
+	for i, v := range vs {
+		tag := "proxy"
+		if multi {
+			tag = fmt.Sprintf("node-%d", i+1)
 		}
-		stream["wsSettings"] = ws
-		if v.Security == "tls" {
-			stream["tlsSettings"] = map[string]any{
-				"serverName":    v.SNI,
-				"fingerprint":   v.FP,
-				"allowInsecure": false,
-			}
+		tags = append(tags, tag)
+		ip := ""
+		if i < len(hostIPs) {
+			ip = hostIPs[i]
 		}
+		outbounds = append(outbounds, xrayOutbound(v, ip, tag))
 	}
-	if v.Security == "reality" {
-		stream["realitySettings"] = map[string]any{
-			"serverName":  v.SNI,
-			"fingerprint": v.FP,
-			"publicKey":   v.PBK,
-			"shortId":     v.SID,
-			"spiderX":     v.SPX,
-		}
-	}
-
-	user := map[string]any{"id": v.UUID, "encryption": "none"}
-	if v.Flow != "" {
-		user["flow"] = v.Flow
-	}
-
-	server := hostIP
-	if server == "" {
-		server = v.Host
-	}
-
-	outbound := map[string]any{
-		"protocol": "vless",
-		"tag":      "proxy",
-		"settings": map[string]any{
-			"vnext": []any{
-				map[string]any{
-					"address": server,
-					"port":    v.Port,
-					"users":   []any{user},
-				},
-			},
-		},
-		"streamSettings": stream,
-	}
-	exp["outbounds"] = []any{outbound,
+	outbounds = append(outbounds,
 		map[string]any{"protocol": "freedom", "tag": "direct"},
 		// dns-out — «чёрный ход» внутрь DNS-модуля ядра для правила выше.
 		// Не первый outbound: default-маршрут должен остаться за proxy.
 		map[string]any{"protocol": "dns", "tag": "dns-out", "settings": map[string]any{}},
 		map[string]any{"protocol": "blackhole", "tag": "block"},
-		map[string]any{"protocol": "blackhole", "tag": "api"}}
+		map[string]any{"protocol": "blackhole", "tag": "api"})
+	exp["outbounds"] = outbounds
+
+	// Авто-режим: Xray сам измеряет задержку каждого узла и направляет новые
+	// соединения на самый быстрый живой. При падении узла observatory
+	// исключает его из balancer'а, поэтому переключение происходит без
+	// перезапуска sing-box и без пересоздания TUN.
+	if multi {
+		if probeIntervalSec <= 0 {
+			probeIntervalSec = 10
+		}
+		exp["observatory"] = map[string]any{
+			"subjectSelector":   tags,
+			"probeUrl":          "https://www.gstatic.com/generate_204",
+			"probeInterval":     fmt.Sprintf("%ds", probeIntervalSec),
+			"enableConcurrency": true,
+		}
+		rules := buildRules()
+		rules = append(rules, map[string]any{
+			"type": "field", "network": "tcp,udp", "balancerTag": "auto",
+		})
+		exp["routing"] = map[string]any{
+			"domainStrategy": strategy,
+			"balancers": []any{map[string]any{
+				"tag":         "auto",
+				"selector":    tags,
+				"fallbackTag": tags[0],
+				"strategy":    map[string]any{"type": "leastPing"},
+			}},
+			"rules": rules,
+		}
+	}
 
 	if mode == ModeProxy {
 		sniff := map[string]any{
@@ -333,6 +349,60 @@ func BuildXrayOpts(v *VLESS, mode, hostIP string, leakProtect bool) ([]byte, err
 	}
 
 	return json.MarshalIndent(exp, "", "  ")
+}
+
+// xrayOutbound собирает один VLESS-outbound (Reality или WS+TLS).
+func xrayOutbound(v *VLESS, hostIP, tag string) map[string]any {
+	stream := map[string]any{
+		"network":  v.Network,
+		"security": v.Security,
+	}
+	if v.Network == "ws" {
+		ws := map[string]any{"path": v.WSPath}
+		if v.WSHost != "" {
+			ws["headers"] = map[string]any{"Host": v.WSHost}
+		}
+		stream["wsSettings"] = ws
+		if v.Security == "tls" {
+			stream["tlsSettings"] = map[string]any{
+				"serverName":    v.SNI,
+				"fingerprint":   v.FP,
+				"allowInsecure": false,
+			}
+		}
+	}
+	if v.Security == "reality" {
+		stream["realitySettings"] = map[string]any{
+			"serverName":  v.SNI,
+			"fingerprint": v.FP,
+			"publicKey":   v.PBK,
+			"shortId":     v.SID,
+			"spiderX":     v.SPX,
+		}
+	}
+
+	user := map[string]any{"id": v.UUID, "encryption": "none"}
+	if v.Flow != "" {
+		user["flow"] = v.Flow
+	}
+	server := hostIP
+	if server == "" {
+		server = v.Host
+	}
+	return map[string]any{
+		"protocol": "vless",
+		"tag":      tag,
+		"settings": map[string]any{
+			"vnext": []any{
+				map[string]any{
+					"address": server,
+					"port":    v.Port,
+					"users":   []any{user},
+				},
+			},
+		},
+		"streamSettings": stream,
+	}
 }
 
 // ResolveHost превращает домен узла в IP (TUN поднимается после, поэтому

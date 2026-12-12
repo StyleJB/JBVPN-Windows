@@ -199,6 +199,15 @@ func defaultSettings() map[string]any {
 		"mode":          "mixed",
 		"stack":         "system",
 		"proto":         "auto",
+		// Авто-режим: при запуске выбираем быстрейшую локацию, а при её
+		// падении Xray сам переключает новые соединения на живую. Ручной
+		// выбор узла выключает авто-режим до нажатия карточки «Авто».
+		"autoServer":       true,
+		"autoFailover":     true,
+		"probeIntervalSec": 5,
+		"probeTimeoutSec":  3,
+		"switchAfterFails": 2,
+		"node":             autoNodeID,
 		// Выбранные приложения раздельного туннеля. Раньше список жил только
 		// в памяти: после перезапуска клиента галочки пропадали, а правила в
 		// ядро уходили пустыми — «Раздельный туннель» выглядел неработающим.
@@ -216,8 +225,17 @@ func loadSettings() map[string]any {
 	if json.Unmarshal(raw, &saved) != nil {
 		return out
 	}
+	_, hadAuto := saved["autoServer"]
 	for k, v := range saved {
 		out[k] = v
+	}
+	// Миграция на авто-режим: в 1.11.27 и раньше настройки autoServer не было,
+	// поэтому у всех существующих установок включаем выбор быстрейшей локации.
+	// Ручной выбор узла сразу выставляет autoServer=false и больше не трогается.
+	if !hadAuto {
+		out["autoServer"] = true
+		out["autoFailover"] = true
+		out["node"] = autoNodeID
 	}
 	return out
 }

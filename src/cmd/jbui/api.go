@@ -257,6 +257,18 @@ func (a *API) DeviceAuto() (map[string]json.RawMessage, error) {
 	}, true)
 }
 
+// SendReport отправляет диагностику в поддержку через наш API. Работает без
+// Telegram: отчёт сохраняется на сервере и уходит в чат поддержки.
+func (a *API) SendReport(body map[string]any) (int, error) {
+	env, err := a.do("POST", "/report", body, true)
+	if err != nil {
+		return 0, err
+	}
+	var id int
+	decodeInto(env, "report_id", &id)
+	return id, nil
+}
+
 // Devices — слоты аккаунта и их активные туннели.
 func (a *API) Devices() (*DevicesInfo, error) {
 	env, err := a.call("GET", "/devices", true)
