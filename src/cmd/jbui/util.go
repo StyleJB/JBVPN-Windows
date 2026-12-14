@@ -4,6 +4,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -106,12 +107,52 @@ func setSystemProxy(on bool, server string) error {
 	return nil
 }
 
-// setAutostart включает/выключает запуск при входе в систему (HKCU\...\Run).
+// setAutostart включает/выключает автозапуск.
+//
+// Основной путь — задача Планировщика "JBVPN Autostart" (RunLevel Highest),
+// созданная установщиком: она стартует клиент с правами администратора без
+// UAC. HKCU\Run оставлен только как совместимый fallback для старых установок.
 func setAutostart(on bool) error {
-	k, _, err := registry.CreateKey(registry.CURRENT_USER,
+	// Чистим старый HKCU\Run, чтобы не было двух автозапусков.
+	if k, _, err := registry.CreateKey(registry.CURRENT_USER,
+		`Software\Microsoft\Windows\CurrentVersion\Run`, registry.SET_VALUE|registry.QUERY_VALUE); err == nil {
+		_ = k.DeleteValue("JBVPN")
+		k.Close()
+	}
+
+	verb := "/ENABLE"
+	if !on {
+		verb = "/DISABLE"
+	}
+	out, err := exec.Command("schtasks", "/Change", "/TN", "JBVPN Autostart", verb).CombinedOutput()
+	if err == nil {
+		return nil
+	}
+
+	if on {
+		// Задачи ещё нет (обновление со старой версии). Регистрируем оба
+		// задания, если установщик положил скрипт рядом с exe.
+		script := filepath.Join(exeDir(), "register-tasks.ps1")
+		if _, statErr := os.Stat(script); statErr == nil {
+			if out2, err2 := exec.Command("powershell", "-NoProfile", "-NonInteractive",
+				"-ExecutionPolicy", "Bypass", "-File", script,
+				"-ExePath", exePath()).CombinedOutput(); err2 == nil {
+				return nil
+			} else {
+				out = out2
+			}
+		}
+	}
+
+	// Fallback: старый HKCU\Run. Работает без прав, но запускает UI без
+	// elevation — Mixed/TUN в этом режиме потребуют UAC при подключении.
+	k, _, kerr := registry.CreateKey(registry.CURRENT_USER,
 		`Software\Microsoft\Windows\CurrentVersion\Run`, registry.SET_VALUE|registry.QUERY_VALUE)
-	if err != nil {
-		return err
+	if kerr != nil {
+		if len(out) > 0 {
+			return kerr
+		}
+		return kerr
 	}
 	defer k.Close()
 	if !on {
@@ -123,6 +164,22 @@ func setAutostart(on bool) error {
 		return os.ErrNotExist
 	}
 	return k.SetStringValue("JBVPN", `"`+exe+`"`)
+}
+
+func autostartEnabled() bool {
+	out, err := exec.Command("schtasks", "/Query", "/TN", "JBVPN Autostart", "/FO", "LIST").Output()
+	if err == nil {
+		s := string(out)
+		return !strings.Contains(s, "Disabled") && !strings.Contains(s, "Отключено")
+	}
+	k, err := registry.OpenKey(registry.CURRENT_USER,
+		`Software\Microsoft\Windows\CurrentVersion\Run`, registry.QUERY_VALUE)
+	if err != nil {
+		return false
+	}
+	defer k.Close()
+	v, _, err := k.GetStringValue("JBVPN")
+	return err == nil && strings.TrimSpace(v) != ""
 }
 
 // hideWindow не даёт консольному sing-box мигнуть чёрным окном.

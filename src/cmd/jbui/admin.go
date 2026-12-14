@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -86,9 +87,18 @@ func elevate(extraArgs string) error {
 // администратора и не видит диск пользователя — поэтому путь передаём через
 // ShellExecute, он поднимает уже существующий explorer.
 func openPath(path string) error {
+	// Ссылки (личный кабинет, сайт) — это не файлы: os.Stat на URL всегда
+	// возвращает ошибку, из-за чего кнопка «Личный кабинет» не работала.
+	if strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://") {
+		return shellOpen(path)
+	}
 	if _, err := os.Stat(path); err != nil {
 		return fmt.Errorf("путь не найден: %v", err)
 	}
+	return shellOpen(path)
+}
+
+func shellOpen(path string) error {
 	verb, _ := syscall.UTF16PtrFromString("open")
 	target, _ := syscall.UTF16PtrFromString(path)
 	r, _, _ := procShellExecute.Call(

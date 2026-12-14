@@ -85,7 +85,7 @@ func main() {
 		// процесс ещё пару секунд живёт и держал бы общий лок — новая копия
 		// молча завершалась, и TUN-режим «не подключался».
 		SingleInstanceLock: &options.SingleInstanceLock{
-			UniqueId: instanceID(autoconnect),
+			UniqueId: instanceID(autoconnect || isAdmin()),
 		},
 		BackgroundColour: &options.RGBA{R: 10, G: 11, B: 16, A: 255},
 		AssetServer:      &assetserver.Options{Assets: sub},
