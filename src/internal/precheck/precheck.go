@@ -182,26 +182,17 @@ func Run(appVersion, dir string) *Report {
 	case v == nil:
 		r.Checks = append(r.Checks, Check{Level: Warn, Title: "Версия Windows",
 			Detail: "не удалось определить версию системы"})
-	case r.Major < 6 || (r.Major == 6 && r.Minor == 0):
+	case r.Major < 10:
 		r.Checks = append(r.Checks, Check{Level: Fail, Title: "Версия Windows",
 			Detail: fmt.Sprintf("%s (сборка %d) — не поддерживается", r.WinName, r.Build),
-			Fix:    "нужна Windows 7 SP1 или новее; на XP/2003 программа не запускается"})
+			Fix:    "нужна Windows 10 или новее; Windows 7/8/8.1 не запускают Go 1.22 и WebView2"})
 	default:
 		r.Checks = append(r.Checks, Check{Level: OK, Title: "Версия Windows",
 			Detail: fmt.Sprintf("%s, сборка %d — поддерживается", r.WinName, r.Build)})
 	}
 
-	// 2. Service Pack 1 на «семёрке»: без него Go-программа не стартует.
-	if r.Major == 6 && r.Minor == 1 {
-		if r.Build >= 7601 {
-			r.Checks = append(r.Checks, Check{Level: OK, Title: "Пакет обновлений SP1",
-				Detail: "Service Pack 1 установлен (сборка 7601)"})
-		} else {
-			r.Checks = append(r.Checks, Check{Level: Fail, Title: "Пакет обновлений SP1",
-				Detail: "Windows 7 без Service Pack 1 (сборка " + fmt.Sprint(r.Build) + ") — программа не запустится",
-				Fix:    "установите Service Pack 1 (KB976932) через центр обновления Windows"})
-		}
-	}
+	// 2. Service Pack 1 больше не проверяем: Windows 7 не поддерживается
+	// (см. пункт 1), а на Windows 10/11 такого пакета нет.
 
 	// 3. Разрядность: главный источник «запускается и сразу закрывается»,
 	//    когда на 32-битную систему кладут 64-битный файл.

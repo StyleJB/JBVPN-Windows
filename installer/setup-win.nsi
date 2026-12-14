@@ -10,15 +10,16 @@
 !define APPNAME     "JB VPN"
 !define APPEXE      "JBVPN.exe"
 !define CHECKEXE    "JBVPN-Check.exe"
-!define VERSION     "1.11.28"
+!define LAUNCHEREXE "JBVPN-Launch.exe"
+!define VERSION     "1.11.29"
 !define PUBLISHER   "JB VPN"
 !define SITE        "https://jbvpn.ru"
 !define UNKEY       "Software\Microsoft\Windows\CurrentVersion\Uninstall\JBVPN"
-!define PAYLOAD64   "C:\jb\JBWin\dist/payload64"
-!define PAYLOAD32   "C:\jb\JBWin\dist/payload32"
+!define PAYLOAD64   "${__FILEDIR__}\..\dist\payload64"
+!define PAYLOAD32   "${__FILEDIR__}\..\dist\payload32"
 
 Name "${APPNAME}"
-OutFile "C:\jb\JBWin\dist/JBVPN-Setup-${VERSION}.exe"
+OutFile "${__FILEDIR__}\..\dist\JBVPN-Setup-${VERSION}.exe"
 InstallDir "$PROGRAMFILES64\JB VPN"
 InstallDirRegKey HKLM "${UNKEY}" "InstallLocation"
 RequestExecutionLevel admin
@@ -26,7 +27,7 @@ SetCompressor /SOLID lzma
 SetCompressorDictSize 32
 XPStyle on
 
-VIProductVersion "1.11.28.0"
+VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName"     "${APPNAME}"
 VIAddVersionKey "FileDescription" "Установщик JB VPN"
 VIAddVersionKey "FileVersion"     "${VERSION}"
@@ -41,12 +42,12 @@ Var Arch
 Var Is64OS
 Var InfoLabel
 
-!define MUI_ICON   "C:\jb\JBWin\dist\payload64\app.ico"
-!define MUI_UNICON "C:\jb\JBWin\dist\payload64\app.ico"
+!define MUI_ICON   "${PAYLOAD64}\app.ico"
+!define MUI_UNICON "${PAYLOAD64}\app.ico"
 !define MUI_ABORTWARNING
 
 !define MUI_WELCOMEPAGE_TITLE "Установка ${APPNAME}"
-!define MUI_WELCOMEPAGE_TEXT "Этот мастер установит ${APPNAME} — VPN-клиент на ядре Xray (VLESS + Reality).$\r$\n$\r$\nНа следующем шаге выберите разрядность: 64- или 32-битную. Один и тот же установщик подходит для обеих версий Windows и поддерживает Windows 7 SP1, 8, 8.1, 10 и 11."
+!define MUI_WELCOMEPAGE_TEXT "Этот мастер установит ${APPNAME} — VPN-клиент на ядре Xray (VLESS + Reality).$\r$\n$\r$\nНа следующем шаге выберите разрядность: 64- или 32-битную. Один и тот же установщик подходит для обеих версий Windows и поддерживает Windows 10 и 11."
 
 !insertmacro MUI_PAGE_WELCOME
 ; 1.11.x ставится только на x64 (Wails/WebView2). Ключ -DONLY64 собирает
@@ -70,18 +71,14 @@ Page custom ArchPageCreate ArchPageLeave
 !insertmacro MUI_LANGUAGE "Russian"
 
 Function .onInit
-  ; Поддерживается Windows 7 SP1 и новее. Проверяем номер сборки напрямую
-  ; (CurrentBuild): Win7 — 7600/7601, Win8 — 9200, Win8.1 — 9600, Win10/11 — 10240+.
+  ; Wails/Go 1.22 требуют Windows 10 или новее. Старые системы клиент не запустят.
   ReadRegStr $0 HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion" "CurrentBuild"
   ${If} $0 == ""
     StrCpy $0 "0"
   ${EndIf}
-  ${If} $0 < 7600
-    MessageBox MB_ICONSTOP|MB_OK "JB VPN требует Windows 7 или новее.$\r$\n$\r$\nНа Windows XP и Server 2003 программа не запускается — система слишком старая для современного сетевого стека."
+  ${If} $0 < 10240
+    MessageBox MB_ICONSTOP|MB_OK "JB VPN требует Windows 10 или новее.$\r$\n$\r$\nWindows 7/8/8.1 не поддерживаются: клиент не запустится."
     Quit
-  ${EndIf}
-  ${If} $0 == 7600
-    MessageBox MB_ICONEXCLAMATION|MB_OK "Обнаружена Windows 7 без пакета обновлений SP1.$\r$\n$\r$\nУстановка возможна, но для запуска программы нужен Service Pack 1 (обновление KB976932): без него Windows не загрузит JBVPN.exe."
   ${EndIf}
   ${If} ${RunningX64}
     StrCpy $Is64OS "1"
@@ -107,10 +104,10 @@ Function ArchPageCreate
   ${NSD_CreateLabel} 0 0 100% 20u "Выберите, какую версию программы установить:"
   Pop $0
 
-  ${NSD_CreateRadioButton} 5u 26u 100% 14u "64-разрядная — для Windows 7/8/10/11 x64"
+  ${NSD_CreateRadioButton} 5u 26u 100% 14u "64-разрядная — для Windows 10/11 x64"
   Pop $Radio64
 
-  ${NSD_CreateRadioButton} 5u 46u 100% 14u "32-разрядная — для старых ПК и 32-битной Windows"
+  ${NSD_CreateRadioButton} 5u 46u 100% 14u "32-разрядная — для Windows 10 x86"
   Pop $Radio32
 
   ${NSD_CreateLabel} 5u 72u 100% 34u ""
@@ -154,6 +151,8 @@ Section "JB VPN" SecMain
   Pop $0
   nsExec::Exec 'taskkill /f /im xray.exe'
   Pop $0
+  nsExec::Exec 'taskkill /f /im sing-box.exe'
+  Pop $0
   Sleep 800
 
   SetOutPath "$INSTDIR"
@@ -190,6 +189,9 @@ Section "JB VPN" SecMain
     ; разделение недоступно и файл не ставим.
     File "/oname=sing-box.exe" "${PAYLOAD64}\sing-box.exe"
     File "/oname=${CHECKEXE}" "${PAYLOAD64}\${CHECKEXE}"
+    File "/oname=${LAUNCHEREXE}" "${PAYLOAD64}\${LAUNCHEREXE}"
+    File "/oname=register-tasks.ps1" "${PAYLOAD64}\register-tasks.ps1"
+    File "/oname=unregister-tasks.ps1" "${PAYLOAD64}\unregister-tasks.ps1"
   ${Else}
 !ifndef ONLY64
     File "/oname=${APPEXE}" "${PAYLOAD32}\JBVPN.exe"
@@ -201,8 +203,8 @@ Section "JB VPN" SecMain
     File "/oname=${CHECKEXE}" "${PAYLOAD32}\${CHECKEXE}"
 !endif
   ${EndIf}
-  File "/oname=app.ico"     "C:\jb\JBWin\dist\payload64\app.ico"
-  File "/oname=README.txt"  "C:\jb\JBWin\dist\payload64\README.txt"
+  File "/oname=app.ico"     "${PAYLOAD64}\app.ico"
+  File "/oname=README.txt"  "${PAYLOAD64}\README.txt"
   File "/oname=LICENSE-xray.txt" "${PAYLOAD64}\LICENSE"
   File "/oname=LICENSE-wintun.txt" "${PAYLOAD64}\LICENSE-wintun.txt"
   File "/oname=LICENSE-sing-box.txt" "${PAYLOAD64}\LICENSE-sing-box.txt"
@@ -216,10 +218,10 @@ Section "JB VPN" SecMain
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   CreateDirectory "$SMPROGRAMS\${APPNAME}"
-  CreateShortCut "$SMPROGRAMS\${APPNAME}\${APPNAME}.lnk" "$INSTDIR\${APPEXE}" "" "$INSTDIR\app.ico" 0
+  CreateShortCut "$SMPROGRAMS\${APPNAME}\${APPNAME}.lnk" "$INSTDIR\${LAUNCHEREXE}" "" "$INSTDIR\app.ico" 0
   CreateShortCut "$SMPROGRAMS\${APPNAME}\Проверка совместимости.lnk" "$INSTDIR\${CHECKEXE}" "" "$INSTDIR\app.ico" 0
   CreateShortCut "$SMPROGRAMS\${APPNAME}\Удалить ${APPNAME}.lnk" "$INSTDIR\uninstall.exe"
-  CreateShortCut "$DESKTOP\${APPNAME}.lnk" "$INSTDIR\${APPEXE}" "" "$INSTDIR\app.ico" 0
+  CreateShortCut "$DESKTOP\${APPNAME}.lnk" "$INSTDIR\${LAUNCHEREXE}" "" "$INSTDIR\app.ico" 0
 
   WriteRegStr HKLM "${UNKEY}" "DisplayName"     "${APPNAME}"
   WriteRegStr HKLM "${UNKEY}" "DisplayVersion"  "${VERSION}"
@@ -236,16 +238,27 @@ Section "JB VPN" SecMain
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   IntFmt $0 "0x%08X" $0
   WriteRegDWORD HKLM "${UNKEY}" "EstimatedSize" "$0"
+
+  ; Задачи Планировщика: ручной запуск и автозапуск с Highest, без UAC.
+  nsExec::ExecToLog 'powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\register-tasks.ps1" -ExePath "$INSTDIR\${APPEXE}"'
+  Pop $0
 SectionEnd
 
 Section "Uninstall"
+  nsExec::ExecToLog 'powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\unregister-tasks.ps1"'
+  Pop $0
   nsExec::Exec 'taskkill /f /im ${APPEXE}'
   Pop $0
   nsExec::Exec 'taskkill /f /im xray.exe'
   Pop $0
+  nsExec::Exec 'taskkill /f /im sing-box.exe'
+  Pop $0
   Sleep 500
 
   Delete "$INSTDIR\${APPEXE}"
+  Delete "$INSTDIR\${LAUNCHEREXE}"
+  Delete "$INSTDIR\register-tasks.ps1"
+  Delete "$INSTDIR\unregister-tasks.ps1"
   Delete "$INSTDIR\xray.exe"
   Delete "$INSTDIR\xray7.exe"
   Delete "$INSTDIR\wintun.dll"
@@ -269,6 +282,16 @@ Section "Uninstall"
   Delete "$DESKTOP\${APPNAME}.lnk"
 
   DeleteRegKey HKLM "${UNKEY}"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "JBVPN"
+
+  ; Если остался наш системный прокси (удаление при активном подключении),
+  ; снимаем его. Чужой прокси/корпоративные настройки не трогаем.
+  ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Internet Settings" "ProxyServer"
+  ${If} $0 == "127.0.0.1:10808"
+    WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Internet Settings" "ProxyEnable" 0
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Internet Settings" "ProxyServer"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Internet Settings" "ProxyOverride"
+  ${EndIf}
 SectionEnd
 
 Function un.onInit

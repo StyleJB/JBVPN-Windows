@@ -26,7 +26,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-const appVersion = "1.11.28"
+const appVersion = "1.11.29"
 
 // appBuild — дата сборки для окна «О программе» (одна строка, чтобы
 // обновлять её вместе с версией, а не искать по разметке).
@@ -170,6 +170,13 @@ func (a *App) startup(ctx context.Context) {
 	}
 	a.startTray()
 	a.startNetWatch()
+	// Автозапуск: настройка по умолчанию true, но HKCU\Run раньше никто не
+	// создавал. Проверяем задачу планировщика и создаём при необходимости.
+	if on, _ := a.settings["autostart"].(bool); on && !autostartEnabled() {
+		if err := setAutostart(true); err != nil {
+			a.engine.note(fmt.Sprintf("Автозапуск не включён: %v", err))
+		}
+	}
 	go a.smartScheduleLoop()
 	go func() {
 		_ = a.reload()
@@ -180,8 +187,12 @@ func (a *App) startup(ctx context.Context) {
 		// как окно отрисовалось, — иначе первый кадр ждал бы 12 секунд.
 		on, _ := a.settings["autoconnect"].(bool)
 		if (on || a.forceConnect) && a.state.HasSession && len(a.nodes) > 0 {
-			if err := a.Connect(); err != nil && err != errNeedAdmin {
-				a.reportErr(err)
+			if err := a.Connect(); err != nil {
+				if err == errNeedAdmin {
+					a.engine.note("Автоподключение: нужны права администратора — запустите клиент от имени администратора")
+				} else {
+					a.reportErr(err)
+				}
 			}
 		}
 	}()
@@ -211,8 +222,12 @@ func (a *App) smartScheduleLoop() {
 			if !enabled || connected || connecting || !hasSession || !withinSchedule(startS, endS) {
 				continue
 			}
-			if err := a.Connect(); err != nil && err != errNeedAdmin {
-				a.reportErr(err)
+			if err := a.Connect(); err != nil {
+				if err == errNeedAdmin {
+					a.engine.note("Автоподключение: нужны права администратора — запустите клиент от имени администратора")
+				} else {
+					a.reportErr(err)
+				}
 			}
 		}
 	}
@@ -1108,7 +1123,9 @@ func (a *App) GetSettings() map[string]any {
 func (a *App) SetSetting(key string, value any) error {
 	if key == "autostart" {
 		if on, ok := value.(bool); ok {
-			_ = setAutostart(on)
+			if err := setAutostart(on); err != nil {
+				return err
+			}
 		}
 	}
 	a.mu.Lock()

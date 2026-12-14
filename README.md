@@ -6,10 +6,11 @@ JB VPN для Windows: production-клиент на Go + Wails (WebView2), сб�
 
 ## Актуальная версия
 
-**1.11.28** — 12.12.2026
+**1.11.29** — 14.12.2026
 
-- Установщик: `JBVPN-Setup-1.11.28.exe` — единственный установочный файл, 25 055 251 байт
-- SHA-256 установщика: `2EDC44B4872F0C56B856FF654DB97689B066EAA68E3AC1A133907305E18C7AD8`
+- Установщик: `JBVPN-Setup-1.11.29.exe` — единственный установочный файл, 25 210 373 байт
+- SHA-256 установщика: `401124B82732B4D656844D4CF3DE78CE3A8FCCF10410D68AEC2D324F457EEC21`
+- **1.11.29 — запуск без UAC.** Установщик создаёт задачи Планировщика JBVPN и JBVPN Autostart с RunLevel HighestAvailable; ярлыки запускают JBVPN-Launch.exe, который стартует задачу. Также: исправлена кнопка кабинета, автозапуск, только Windows 10+, чистое удаление sing-box и системного прокси.
 - Авто-выбор быстрейшей локации при запуске и автоматическое переключение при сбое через Xray `observatory` + `balancer leastPing`.
 - TUN и sing-box не пересоздаются при смене локации; все IP узлов исключены из маршрутов TUN.
 - Настройки авто-режима: `autoServer`, `autoFailover`, `probeIntervalSec`, `probeTimeoutSec`, `switchAfterFails`.
@@ -28,7 +29,7 @@ JB VPN для Windows: production-клиент на Go + Wails (WebView2), сб�
 - `src` (корень) — legacy walk-клиент; **не собирать для релиза**
 - `ui` — дизайн-превью, не production-интерфейс
 - `installer` — NSIS-сборка (`-DONLY64`)
-- `release-1.11.26.md` — описание текущего релиза
+- `release-1.11.29.md` — описание текущего релиза
 - `release-1.11.25.md`, `release-1.11.24.md`, `release-1.11.23.md` — предыдущие релизы
 - `docs/BUILD-WINDOWS.md` — проверенная инструкция сборки 1.11.26
 - `docs/BRAND-ANIMATION.md` — официальный стиль щита и анимации
