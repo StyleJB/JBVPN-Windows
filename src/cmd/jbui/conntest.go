@@ -522,12 +522,26 @@ func (a *App) runCtSpeed(t *ConnTest) {
 	var gotBytes int64
 	for _, i := range ctTargetOrder() {
 		c := ctClient(20 * time.Second)
+		started := time.Now()
+		lastEmit := time.Time{}
 		n, bps, err := ctDownload(c, ctTargets[i].down, 15*time.Second, func(done int64) {
-			// прогресс внутри замера — не чаще, чем раз в ~0.4 с
-			if done%(4<<20) < 64<<10 {
-				t.Progress = 0.56 + 0.14*float64(done)/float64(ctDownLimit)
-				a.emitTest(*t)
+			// Профиль скорости: отдаём промежуточные значения не чаще ~4 раз в секунду,
+			// чтобы график «Поток скорости» строился по реальным замерам, а не по одной точке.
+			elapsed := time.Since(started).Seconds()
+			if elapsed < 0.30 {
+				return
 			}
+			if !lastEmit.IsZero() && time.Since(lastEmit) < 250*time.Millisecond {
+				return
+			}
+			lastEmit = time.Now()
+			t.DownBps = int64(float64(done) / elapsed)
+			t.DownMB = float64(done) / (1 << 20)
+			t.Progress = 0.56 + 0.14*float64(done)/float64(ctDownLimit)
+			if t.Progress > 0.70 {
+				t.Progress = 0.70
+			}
+			a.emitTest(*t)
 		})
 		c.CloseIdleConnections()
 		if err == nil && bps > 0 {
@@ -535,10 +549,16 @@ func (a *App) runCtSpeed(t *ConnTest) {
 			ctRemember(i)
 			break
 		}
+		// Неудачная цель не должна оставлять в событии частичную скорость.
+		t.DownBps, t.DownMB = 0, 0
 	}
 	if down > 0 {
 		t.DownBps = down
 		t.DownMB = float64(gotBytes) / (1 << 20)
+	}
+	t.Progress = 0.56 + 0.14*float64(gotBytes)/float64(ctDownLimit)
+	if t.Progress > 0.70 {
+		t.Progress = 0.70
 	}
 	a.emitTest(*t)
 

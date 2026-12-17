@@ -62,6 +62,7 @@ function showView(view) {
   $('#statusPill').style.display = view === 'connect' ? 'flex' : 'none';
   if (view === 'apps' && !apps.length) loadApps();
   if (view === 'devices') loadDevices();
+  if (typeof animKick === 'function') animKick();
 }
 $$('.nav a').forEach(a => (a.onclick = e => { e.preventDefault(); showView(a.dataset.view); }));
 
@@ -232,6 +233,7 @@ function renderState(st) {
   // Счётчик выбранных приложений держим в актуальном виде на любом событии
   // состояния, а не только после перерисовки экрана «Приложения».
   updateAppsNote();
+  if (typeof animKick === 'function') animKick();
 }
 
 function initials(email) {
@@ -661,13 +663,63 @@ function ctBadge(id, kind) {
 }
 
 let ctState = null;
+let ctSeries = [];
+let ctPrevRunning = false;
+let lastCtError = '';
+let ctVis = {
+  frac: 0.025, target: 0.025, peak: 0, peakFrac: 0, scaleMax: 100,
+  down: 0, downTarget: 0, up: 0, upTarget: 0, shimmer: 0.12, sparkT: 0.2,
+  stages: ['pending', 'pending', 'pending', 'pending']
+};
 
 function renderConnTest(t) {
   if (!t || typeof t !== 'object') return;
+  const prev = ctState;
+  const wasRunning = !!(prev && prev.running);
   ctState = t;
 
   const running = !!t.running;
   const done = !!t.done;
+  const phase = String(t.phase || '');
+  const progress = Math.max(0, Math.min(1, Number(t.progress) || 0));
+
+  // Новый замер — чистый профиль скорости и пик.
+  if ((running && !wasRunning) || (running && prev && prev.done)) {
+    ctSeries.length = 0;
+    ctVis.peak = 0;
+    ctVis.peakFrac = 0;
+    ctVis.frac = 0.025;
+    ctVis.target = 0.025;
+    ctVis.down = 0;
+    ctVis.up = 0;
+    ctVis.downTarget = 0;
+    ctVis.upTarget = 0;
+    ctVis.shimmer = 0.12;
+    ctVis.sparkT = 0.2;
+  }
+
+  const downMbps = t.downBps > 0 ? t.downBps * 8 / 1e6 : 0;
+  const upMbps = t.upBps > 0 ? t.upBps * 8 / 1e6 : 0;
+  if (downMbps > 0 && (running || done)) {
+    if (!ctSeries.length || Math.abs(ctSeries[ctSeries.length - 1] - downMbps) > 0.05) {
+      ctSeries.push(downMbps);
+      if (ctSeries.length > 36) ctSeries.shift();
+    }
+  }
+
+  const scaleMax = (!downMbps || downMbps <= 0) ? 100
+    : downMbps <= 10 ? 10
+      : downMbps <= 100 ? 100
+        : downMbps <= 500 ? 500 : 1000;
+  ctVis.scaleMax = scaleMax;
+  ctVis.downTarget = downMbps;
+  ctVis.upTarget = upMbps;
+  ctVis.peak = Math.max(ctVis.peak, downMbps);
+  ctVis.peakFrac = Math.max(0, Math.min(1, ctVis.peak / scaleMax));
+  const speedFraction = downMbps > 0 ? Math.max(0, Math.min(1, downMbps / scaleMax)) : 0;
+  ctVis.target = running
+    ? (progress > 0 ? Math.max(0.025, progress) : 0.025)
+    : (speedFraction > 0 ? Math.max(0.07, speedFraction) : 0.025);
 
   // Туннель
   let tun = 'Не проверялся';
@@ -698,10 +750,96 @@ function renderConnTest(t) {
   ctSet('ct-down-mb', t.downMb ? t.downMb.toFixed(1) + ' МБ' : '—');
   ctSet('ct-up-mb', t.upMb ? t.upMb.toFixed(1) + ' МБ' : '—');
 
+  // Центр шкалы скорости
+  ctSet('ct-gauge-scale', '0–' + scaleMax);
+  if (downMbps > 0) {
+    ctSet('ct-gauge-val', downMbps.toFixed(1));
+    ctSet('ct-gauge-unit', 'Мбит/с ↓');
+  } else if (running) {
+    ctSet('ct-gauge-val', Math.round(progress * 100) + '%');
+    ctSet('ct-gauge-unit', ctPhaseShort(phase));
+  } else {
+    ctSet('ct-gauge-val', '—');
+    ctSet('ct-gauge-unit', 'скорость ↓');
+  }
+
+  // Этапы конвейера
+  const withSpeed = t.withSpeed !== false;
+  const inDown = /скачиван/i.test(phase);
+  const inUp = /отдач/i.test(phase);
+  const tunnelOk = !!t.tunnel;
+  const tunnelState = tunnelOk ? 'done' : (done ? 'fail' : (running ? 'active' : 'pending'));
+  let pingState = 'pending';
+  if (t.pingOk) pingState = 'done';
+  else if (running && /задержк/i.test(phase)) pingState = 'active';
+  else if (tunnelOk && (running || done) && ((t.sent || 0) > 0 || inDown || inUp || /готов/i.test(phase))) pingState = 'fail';
+
+  let loadState = 'pending';
+  let upState = 'pending';
+  if (withSpeed && tunnelOk) {
+    if (t.downBps > 0) loadState = 'done';
+    else if (running && inDown) loadState = 'active';
+    else if ((running && (inUp || /готов/i.test(phase))) || done) loadState = 'fail';
+
+    if (t.upBps > 0) upState = 'done';
+    else if (running && inUp) upState = 'active';
+    else if (done && loadState === 'done') upState = 'fail';
+  }
+  ctVis.stages = [tunnelState, pingState, loadState, upState];
+
+  $$('#v-test .ct-stage-labels span').forEach((el, i) => {
+    el.classList.remove('done', 'active', 'fail');
+    const st = ctVis.stages[i];
+    if (st && st !== 'pending') el.classList.add(st);
+  });
+
+  const stageState = document.getElementById('ct-stage-state');
+  const hasFail = ctVis.stages.indexOf('fail') >= 0;
+  if (stageState) {
+    stageState.classList.remove('run', 'good', 'bad');
+    if (running) {
+      stageState.textContent = 'ЗАМЕР · ' + Math.round(progress * 100) + '%';
+      stageState.classList.add('run');
+    } else if (done) {
+      const bad = !!(t.error || hasFail || !tunnelOk);
+      stageState.textContent = bad ? 'ОШИБКА' : 'ГОТОВО';
+      stageState.classList.add(bad ? 'bad' : 'good');
+    } else {
+      stageState.textContent = 'ОЖИДАНИЕ';
+    }
+  }
+  const sparkState = document.getElementById('ct-spark-state');
+  if (sparkState) {
+    sparkState.classList.remove('run', 'good', 'bad');
+    if (running) {
+      sparkState.textContent = inUp ? 'ЗАМЕР · ОТДАЧА' : inDown ? 'ЗАМЕР · ЗАГРУЗКА' : 'ЗАМЕР';
+      sparkState.classList.add('run');
+    } else if (done) {
+      if (ctSeries.length) {
+        sparkState.textContent = 'ПРОФИЛЬ';
+        sparkState.classList.add('good');
+      } else if (withSpeed) {
+        sparkState.textContent = 'НЕТ ДАННЫХ';
+        sparkState.classList.add('bad');
+      } else {
+        sparkState.textContent = 'ТОЛЬКО ПИНГ';
+      }
+    } else {
+      sparkState.textContent = 'ОЖИДАНИЕ';
+    }
+  }
+
   // Прогресс
   const bar = document.getElementById('ct-bar');
-  if (bar) bar.style.width = Math.round(Math.max(0, Math.min(1, t.progress || 0)) * 100) + '%';
-  ctSet('ct-phase', t.phase ? t.phase : (done ? 'Готово' : 'Готов к проверке'));
+  if (bar) {
+    bar.style.width = Math.round(progress * 100) + '%';
+    const track = bar.parentElement;
+    if (track) {
+      track.classList.toggle('running', running);
+      track.classList.toggle('done', done && !running);
+    }
+  }
+  ctSet('ct-phase', phase || (done ? 'Готово' : 'Готов к проверке'));
 
   const btn = document.getElementById('ct-run');
   const fast = document.getElementById('ct-run-fast');
@@ -711,7 +849,16 @@ function renderConnTest(t) {
   }
   if (fast) fast.disabled = running;
 
-  if (t.error) toast(t.error);
+  if (t.error) {
+    if (t.error !== lastCtError) {
+      lastCtError = t.error;
+      toast(t.error);
+    }
+  } else if (!running) {
+    lastCtError = '';
+  }
+
+  if (typeof animKick === 'function') animKick();
 }
 
 async function runConnTest(withSpeed) {
@@ -719,6 +866,7 @@ async function runConnTest(withSpeed) {
   if (!a) { toast('Нет связи с ядром программы.'); return; }
   try {
     await a.RunConnTest(!!withSpeed);
+    if (typeof animKick === 'function') animKick();
   } catch (e) {
     const msg = String(e && e.message ? e.message : e);
     toast(msg);
@@ -976,26 +1124,83 @@ const speedHist = [];
 function drawGraph(hist, on) {
   const line = $('#line'), area = $('#area');
   if (!line || !area) return;
-  const max = Math.max(5, ...hist, 1);
-  const w = 224, h = 46;
-  const pts = (hist.length ? hist : [0]).map((v, i, arr) => {
-    const x = arr.length === 1 ? w : (i * w) / (arr.length - 1);
-    const y = h - Math.min(1, v / max) * (h - 6) - 2;
-    return [x, y];
-  });
-  // добиваем пустую историю до полной ширины, чтобы линия не «прыгала»
-  while (pts.length < 2) pts.push([w, h - 2]);
-  const d = 'M' + pts.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' L');
-  line.setAttribute('d', d);
-  area.setAttribute('d', 'M0,' + (h + 6) + ' L' + pts.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' L') +
-    ' L' + w + ',' + (h + 6) + ' Z');
-  line.style.opacity = on ? '.9' : '.25';
+  const lineGlow = document.getElementById('lineGlow');
+  const areaGlow = document.getElementById('areaGlow');
   const dot = document.getElementById('graphDot');
+  const dotHalo = document.getElementById('graphDotHalo');
+  const scan = document.getElementById('graphScan');
+  const data = (hist && hist.length) ? hist.slice(-48) : [];
+  const dataMax = data.length ? Math.max.apply(null, data) : 0;
+  const max = Math.max(5, dataMax * 1.2 + 0.5, 1);
+  const w = 224, h = 52, top = 4, bottom = h - 2;
+  let pts;
+  if (!data.length) {
+    pts = [[0, bottom], [w, bottom]];
+  } else if (data.length === 1) {
+    const y = bottom - Math.min(1, Math.max(0, data[0] / max)) * (bottom - top);
+    pts = [[0, y], [w, y]];
+  } else {
+    pts = data.map((v, i) => {
+      const x = i * w / (data.length - 1);
+      const y = bottom - Math.min(1, Math.max(0, v / max)) * (bottom - top);
+      return [x, y];
+    });
+  }
+  const n = pts.length;
+  let d = 'M' + pts[0][0].toFixed(1) + ',' + pts[0][1].toFixed(1);
+  if (n === 1) {
+    d += ' L' + (pts[0][0] - 1).toFixed(1) + ',' + pts[0][1].toFixed(1) + ' L' + (pts[0][0] + 1).toFixed(1) + ',' + pts[0][1].toFixed(1);
+  } else if (n === 2) {
+    d += ' L' + pts[1][0].toFixed(1) + ',' + pts[1][1].toFixed(1);
+  } else {
+    const firstMid = [(pts[0][0] + pts[1][0]) / 2, (pts[0][1] + pts[1][1]) / 2];
+    d += ' Q' + pts[0][0].toFixed(1) + ',' + pts[0][1].toFixed(1) + ' ' + firstMid[0].toFixed(1) + ',' + firstMid[1].toFixed(1);
+    for (let i = 1; i < n - 1; i++) {
+      const cur = pts[i], nxt = pts[i + 1];
+      const mid = [(cur[0] + nxt[0]) / 2, (cur[1] + nxt[1]) / 2];
+      d += ' Q' + cur[0].toFixed(1) + ',' + cur[1].toFixed(1) + ' ' + mid[0].toFixed(1) + ',' + mid[1].toFixed(1);
+    }
+    const last = pts[n - 1];
+    d += ' Q' + last[0].toFixed(1) + ',' + last[1].toFixed(1) + ' ' + last[0].toFixed(1) + ',' + last[1].toFixed(1);
+  }
+  const areaD = d + ' L' + pts[n - 1][0].toFixed(1) + ',' + h + ' L' + pts[0][0].toFixed(1) + ',' + h + ' Z';
+  line.setAttribute('d', d);
+  area.setAttribute('d', areaD);
+  if (lineGlow) lineGlow.setAttribute('d', d);
+  if (areaGlow) areaGlow.setAttribute('d', areaD);
+  line.style.opacity = on ? '.95' : '.32';
+  if (lineGlow) lineGlow.style.opacity = on ? '.28' : '.1';
+  area.style.opacity = on ? '1' : '.32';
+  if (areaGlow) areaGlow.style.opacity = on ? '.55' : '.18';
+  if (scan && !on) scan.style.opacity = '0';
+  const last = pts[n - 1];
   if (dot) {
-    const last = pts[pts.length - 1];
     dot.setAttribute('cx', last[0].toFixed(1));
     dot.setAttribute('cy', last[1].toFixed(1));
-    dot.style.opacity = on ? '1' : '0';
+    dot.style.opacity = on ? '1' : '.25';
+  }
+  if (dotHalo) {
+    dotHalo.setAttribute('cx', last[0].toFixed(1));
+    dotHalo.setAttribute('cy', last[1].toFixed(1));
+    dotHalo.style.opacity = on ? '.75' : '0';
+  }
+}
+
+function drawGraphMotion() {
+  const scan = document.getElementById('graphScan');
+  const on = document.body.classList.contains('on');
+  if (!scan) return;
+  if (!on) { scan.style.opacity = '0'; return; }
+  const x = (anim.graphScan * 224).toFixed(1);
+  scan.setAttribute('x1', x);
+  scan.setAttribute('x2', x);
+  scan.style.opacity = '0.42';
+  const dot = document.getElementById('graphDot');
+  const dotHalo = document.getElementById('graphDotHalo');
+  if (dot && dotHalo) {
+    const r = 4.8 + 1.8 * Math.sin(anim.phase * Math.PI * 2);
+    dotHalo.setAttribute('r', r.toFixed(1));
+    dotHalo.style.opacity = '.78';
   }
 }
 
@@ -1065,10 +1270,11 @@ const I18N = [
 function applyTheme(theme) {
   const light = theme === 'light';
   document.body.classList.toggle('light', light);
+  if (typeof animKick === 'function') animKick();
   const sub = $('#set-theme-sub');
-  if (sub) sub.textContent = light ? 'Светлая' : 'Тёмная';
+  if (sub) sub.textContent = light ? 'Ледяная' : 'Тёмная';
   const btn = $('#set-theme');
-  if (btn) btn.firstChild.textContent = light ? 'Тёмная' : 'Светлая';
+  if (btn) btn.firstChild.textContent = light ? 'Тёмная' : 'Ледяная';
 }
 
 function applyLang(lang) {
@@ -1456,6 +1662,681 @@ function wireAuth() {
   });
 }
 
+/* ---------- технологичные анимации (порт идей Android 1.6.71 на Windows) ---------- */
+const mqReduce = (window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false });
+const anim = { raf: 0, last: 0, phase: 0.06, spin: 0.04, orbitAngle: 0.02, pulseT: 0.1, graphScan: 0.28 };
+
+function animRgba(rgb, a) {
+  const v = Math.max(0, Math.min(1, Number(a) || 0));
+  return 'rgba(' + rgb + ',' + v.toFixed(3) + ')';
+}
+
+function ctPhaseShort(p) {
+  p = String(p || '');
+  if (/задержк/i.test(p)) return 'пинг';
+  if (/скачиван/i.test(p)) return 'загрузка';
+  if (/отдач/i.test(p)) return 'отдача';
+  if (/туннел|трафик|выход/i.test(p)) return 'туннель';
+  if (/готов/i.test(p)) return 'готово';
+  return 'замер';
+}
+
+function palette() {
+  const light = document.body.classList.contains('light');
+  return light ? {
+    light: true, cyan: '6,132,168', blue: '61,90,254', violet: '109,40,217', green: '5,150,105',
+    red: '220,38,38', orange: '234,88,12', pink: '192,38,211', spark: '37,99,235',
+    border: '100,116,139', white: '255,255,255', ink: '17,26,46'
+  } : {
+    light: false, cyan: '92,225,255', blue: '110,139,255', violet: '164,107,255', green: '61,220,151',
+    red: '255,107,107', orange: '255,138,92', pink: '232,121,249', spark: '255,255,255',
+    border: '120,128,154', white: '255,255,255', ink: '237,239,246'
+  };
+}
+
+function setupCanvas(id) {
+  const c = document.getElementById(id);
+  if (!c) return null;
+  const r = c.getBoundingClientRect();
+  const w = Math.round(r.width), h = Math.round(r.height);
+  if (w < 2 || h < 2) return null;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const pw = Math.round(w * dpr), ph = Math.round(h * dpr);
+  if (c.width !== pw || c.height !== ph) { c.width = pw; c.height = ph; }
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  return { ctx: ctx, w: w, h: h, dpr: dpr };
+}
+
+function traceSmooth(ctx, pts) {
+  const n = pts.length;
+  if (!n) return;
+  if (n === 1) {
+    ctx.moveTo(pts[0][0] - 1, pts[0][1]);
+    ctx.lineTo(pts[0][0] + 1, pts[0][1]);
+    return;
+  }
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  const firstMid = [(pts[0][0] + pts[1][0]) / 2, (pts[0][1] + pts[1][1]) / 2];
+  ctx.quadraticCurveTo(pts[0][0], pts[0][1], firstMid[0], firstMid[1]);
+  for (let i = 1; i < n - 1; i++) {
+    const cur = pts[i], nxt = pts[i + 1];
+    const mid = [(cur[0] + nxt[0]) / 2, (cur[1] + nxt[1]) / 2];
+    ctx.quadraticCurveTo(cur[0], cur[1], mid[0], mid[1]);
+  }
+  const last = pts[n - 1];
+  ctx.quadraticCurveTo(last[0], last[1], last[0], last[1]);
+}
+
+/* ---------- главный экран: Земля, орбиты и щит ---------- */
+function drawHero() {
+  const c = document.getElementById('heroCanvas');
+  if (!c) return;
+  const r = c.getBoundingClientRect();
+  const w = Math.round(r.width), h = Math.round(r.height);
+  if (w < 2 || h < 2) return;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const pw = Math.round(w * dpr), ph = Math.round(h * dpr);
+  if (c.width !== pw || c.height !== ph) { c.width = pw; c.height = ph; }
+  const ctx = c.getContext('2d');
+  if (!ctx) return;
+  const size = Math.min(w, h);
+  const k = size / 1024;
+  const ox = (w - size) / 2, oy = (h - size) / 2;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, c.width, c.height);
+  ctx.setTransform(dpr * k, 0, 0, dpr * k, dpr * ox, dpr * oy);
+
+  const P = palette();
+  const light = P.light;
+  const on = document.body.classList.contains('on');
+  const connecting = document.body.classList.contains('connecting');
+  const running = on || connecting;
+  const activity = on ? 1 : connecting ? 0.92 : 0.42;
+  const phase = anim.phase, spin = anim.spin, orbitAngle = anim.orbitAngle;
+  const pulse = 0.82 + 0.18 * (1 - Math.abs(anim.pulseT * 2 - 1));
+  const glowMul = light ? 1.35 : 1;
+  const lineMul = light ? 1.15 : 1;
+  const rimA = light ? 1.15 : 1;
+  const twoPi = Math.PI * 2;
+  const cx = 512, cy = 512, R = 318;
+
+  const ORBITS = [
+    { rx: 452, ry: 166, tilt: -22, color: P.cyan, glow: P.white, speed: 0.86, phase: 0.06, dir: 1, width: 4.6, drift: 1 },
+    { rx: 444, ry: 150, tilt: 31, color: light ? P.blue : P.white, glow: P.cyan, speed: 0.68, phase: 0.56, dir: -1, width: 4.2, drift: -1 },
+    { rx: 460, ry: 132, tilt: -52, color: P.orange, glow: P.pink, speed: 0.78, phase: 0.80, dir: 1, width: 4.4, drift: 2 },
+    { rx: 430, ry: 176, tilt: 57, color: P.violet, glow: P.cyan, speed: 0.60, phase: 0.34, dir: -1, width: 3.8, drift: -2 },
+    { rx: 468, ry: 142, tilt: 8, color: P.cyan, glow: P.blue, speed: 0.94, phase: 0.92, dir: 1, width: 3.2, drift: 1 }
+  ];
+
+  function orbitPoint(o, t) {
+    const lx = o.rx * Math.cos(t);
+    const ly = o.ry * Math.sin(t);
+    const rad = (o.tilt + orbitAngle * 360 * o.drift) * Math.PI / 180;
+    const ct = Math.cos(rad), st = Math.sin(rad);
+    const dx = lx * ct - ly * st;
+    const dy = lx * st + ly * ct;
+    return { x: cx + dx, y: cy + dy, front: dy >= 0 };
+  }
+
+  function flare(p, o, strength, radius) {
+    if (strength <= 0.04) return;
+    const s = Math.max(0, Math.min(1, strength));
+    const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, radius);
+    g.addColorStop(0, animRgba(P.spark, 0.88 * s));
+    g.addColorStop(0.35, animRgba(o.glow, 0.48 * s));
+    g.addColorStop(1, animRgba(o.glow, 0));
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(p.x, p.y, radius, 0, twoPi); ctx.fill();
+    ctx.fillStyle = animRgba(P.spark, 0.96 * s);
+    ctx.beginPath(); ctx.arc(p.x, p.y, radius * 0.17, 0, twoPi); ctx.fill();
+    const ray = radius * 0.58;
+    ctx.strokeStyle = animRgba(P.spark, 0.58 * s);
+    ctx.lineWidth = 1.7;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(p.x - ray, p.y); ctx.lineTo(p.x + ray, p.y);
+    ctx.moveTo(p.x, p.y - ray); ctx.lineTo(p.x, p.y + ray);
+    ctx.stroke();
+  }
+
+  // 0) Атмосферное свечение
+  let g = ctx.createRadialGradient(cx, cy, 0, cx, cy, 500);
+  g.addColorStop(0, animRgba(P.violet, Math.min(1, 0.16 * activity * pulse * glowMul)));
+  g.addColorStop(0.55, animRgba(P.cyan, Math.min(1, 0.13 * activity * pulse * glowMul)));
+  g.addColorStop(1, animRgba(P.cyan, 0));
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(cx, cy, 500, 0, twoPi); ctx.fill();
+
+  // 1) Задние части орбит
+  for (const o of ORBITS) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate((o.tilt + orbitAngle * 360 * o.drift) * Math.PI / 180);
+    ctx.beginPath(); ctx.ellipse(0, 0, o.rx, o.ry, 0, 0, twoPi);
+    ctx.strokeStyle = animRgba(o.color, Math.min(1, (0.17 + 0.16 * activity) * pulse * lineMul));
+    ctx.lineWidth = o.width * 0.70;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 2) Земной шар
+  ctx.save();
+  ctx.beginPath(); ctx.arc(cx, cy, R, 0, twoPi); ctx.clip();
+
+  g = ctx.createRadialGradient(cx - 100, cy - 115, 0, cx - 100, cy - 115, R * 1.55);
+  if (light) {
+    g.addColorStop(0, 'rgba(96,165,250,0.98)');
+    g.addColorStop(0.30, 'rgba(37,99,235,0.98)');
+    g.addColorStop(0.66, 'rgba(23,55,140,1)');
+    g.addColorStop(1, 'rgba(13,27,72,1)');
+  } else {
+    g.addColorStop(0, 'rgba(27,75,156,0.94)');
+    g.addColorStop(0.35, 'rgba(11,33,80,0.98)');
+    g.addColorStop(0.72, 'rgba(5,11,30,1)');
+    g.addColorStop(1, 'rgba(3,5,14,1)');
+  }
+  ctx.fillStyle = g;
+  ctx.fillRect(cx - R, cy - R, R * 2, R * 2);
+
+  const lats = [-0.62, -0.34, 0, 0.34, 0.62];
+  for (const lf of lats) {
+    const y = cy + lf * R;
+    const halfW = Math.sqrt(Math.max(0, R * R - (lf * R) * (lf * R))) * 0.99;
+    if (halfW > 12) {
+      const hh = halfW * 0.20;
+      ctx.beginPath(); ctx.ellipse(cx, y, halfW, hh, 0, 0, twoPi);
+      ctx.strokeStyle = animRgba(P.cyan, Math.min(1, (0.13 + 0.12 * activity) * (lf === 0 ? 1.35 : 1) * lineMul));
+      ctx.lineWidth = lf === 0 ? 3.4 : 2.2;
+      ctx.stroke();
+    }
+  }
+  for (let i = 0; i < 6; i++) {
+    const lon = i * Math.PI / 6 + spin * twoPi;
+    const halfW = R * Math.abs(Math.sin(lon));
+    if (halfW < 2) continue;
+    const edgeBoost = 0.45 + 0.55 * Math.abs(Math.cos(lon));
+    ctx.beginPath(); ctx.ellipse(cx, cy, halfW, R, 0, 0, twoPi);
+    ctx.strokeStyle = animRgba(P.cyan, Math.min(1, (0.10 + 0.13 * activity) * edgeBoost * lineMul));
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+  }
+
+  g = ctx.createRadialGradient(cx - 120, cy - 140, 0, cx - 120, cy - 140, 270);
+  g.addColorStop(0, light ? 'rgba(255,255,255,0.24)' : 'rgba(255,255,255,0.14)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(cx - R, cy - R, R * 2, R * 2);
+
+  g = ctx.createLinearGradient(0, cy + 40, 0, cy + R);
+  g.addColorStop(0, 'rgba(0,0,0,0)');
+  g.addColorStop(1, light ? 'rgba(7,17,48,0.34)' : 'rgba(0,0,0,0.45)');
+  ctx.fillStyle = g;
+  ctx.fillRect(cx - R, cy - R, R * 2, R * 2);
+
+  // световая волна-сканер по диску
+  const scanX = cx - R + ((spin * 2) % 1) * R * 2;
+  g = ctx.createLinearGradient(scanX - 70, 0, scanX + 70, 0);
+  g.addColorStop(0, animRgba(P.cyan, 0));
+  g.addColorStop(0.5, animRgba(P.cyan, Math.min(1, 0.08 * activity * glowMul)));
+  g.addColorStop(1, animRgba(P.cyan, 0));
+  ctx.fillStyle = g;
+  ctx.fillRect(cx - R, cy - R, R * 2, R * 2);
+
+  // радарная развёртка и дуга-лимб при активном VPN
+  if (running) {
+    ctx.save();
+    ctx.beginPath(); ctx.arc(cx, cy, R - 8, 0, twoPi); ctx.clip();
+    ctx.translate(cx, cy);
+    ctx.rotate(((orbitAngle * 720) % 360 - 90) * Math.PI / 180);
+    const sweep = 58 * Math.PI / 180;
+    for (let i = 0; i < 16; i++) {
+      const a0 = sweep * i / 16, a1 = sweep * (i + 1) / 16;
+      const f = (i + 1) / 16;
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.arc(0, 0, R, a0, a1); ctx.closePath();
+      ctx.fillStyle = animRgba(P.cyan, Math.min(1, 0.15 * activity * Math.pow(f, 1.7) * glowMul));
+      ctx.fill();
+    }
+    ctx.restore();
+
+    const arcA = ((orbitAngle * 360) % 360) * Math.PI / 180;
+    ctx.beginPath(); ctx.arc(cx, cy, R - 26, arcA, arcA + 52 * Math.PI / 180);
+    ctx.strokeStyle = animRgba(P.cyan, Math.min(1, 0.30 * activity * lineMul));
+    ctx.lineWidth = 2.4; ctx.lineCap = 'round'; ctx.stroke();
+  }
+  ctx.restore(); // clip Земли
+
+  // неоновая обводка Земли
+  const rim = ctx.createLinearGradient(cx - R, cy - R, cx + R, cy + R);
+  rim.addColorStop(0, animRgba(P.cyan, Math.min(1, (0.72 * activity + 0.08) * rimA)));
+  rim.addColorStop(0.5, animRgba(P.blue, Math.min(1, (0.45 * activity + 0.06) * rimA)));
+  rim.addColorStop(1, animRgba(P.violet, Math.min(1, (0.60 * activity + 0.06) * rimA)));
+  ctx.beginPath(); ctx.arc(cx, cy, R, 0, twoPi);
+  ctx.strokeStyle = rim; ctx.lineWidth = 5; ctx.stroke();
+
+  // расходящиеся импульс-кольца
+  if (running) {
+    const ring1 = phase, ring2 = (phase + 0.5) % 1;
+    ctx.beginPath(); ctx.arc(cx, cy, R + 24 + ring1 * 120, 0, twoPi);
+    ctx.strokeStyle = animRgba(P.cyan, Math.min(1, (1 - ring1) * 0.20 * activity * glowMul));
+    ctx.lineWidth = 3.2; ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx, cy, R + 24 + ring2 * 120, 0, twoPi);
+    ctx.strokeStyle = animRgba(P.violet, Math.min(1, (1 - ring2) * 0.16 * activity * glowMul));
+    ctx.lineWidth = 2.4; ctx.stroke();
+  }
+
+  // 3) Передние дуги орбит, звёзды и кометы
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  for (const o of ORBITS) {
+    ctx.beginPath();
+    let drawing = false;
+    const steps = 72;
+    for (let i = 0; i <= steps; i++) {
+      const p = orbitPoint(o, i / steps * twoPi);
+      if (p.front) {
+        if (drawing) ctx.lineTo(p.x, p.y); else ctx.moveTo(p.x, p.y);
+        drawing = true;
+      } else {
+        drawing = false;
+      }
+    }
+    ctx.strokeStyle = animRgba(o.color, Math.max(0, Math.min(0.8, (0.13 * activity + 0.03) * lineMul)));
+    ctx.lineWidth = o.width * 1.9; ctx.stroke();
+    ctx.strokeStyle = animRgba(o.color, Math.max(0, Math.min(1, (0.42 * activity + 0.12) * lineMul)));
+    ctx.lineWidth = o.width * 0.96; ctx.stroke();
+
+    for (let i = 0; i < 2; i++) {
+      const t = o.phase * twoPi + i * 2.37 + o.tilt * 0.02;
+      const p = orbitPoint(o, t);
+      if (p.front) {
+        const tw = Math.max(0.25, Math.min(1, 0.55 + 0.45 * Math.sin(spin * twoPi + i * 1.9)));
+        flare(p, o, 0.50 * activity * tw, 20);
+      }
+    }
+
+    const raw = o.phase * twoPi + spin * twoPi * o.speed * o.dir;
+    const headT = ((raw % twoPi) + twoPi) % twoPi;
+    const trail = 0.66, csteps = 16;
+    let prevP = null, prevFront = false;
+    for (let i = 0; i <= csteps; i++) {
+      const t = headT - trail * i / csteps;
+      const p = orbitPoint(o, t);
+      if (i > 0 && prevP && p.front && prevFront) {
+        const f = 1 - i / csteps;
+        ctx.beginPath(); ctx.moveTo(prevP.x, prevP.y); ctx.lineTo(p.x, p.y);
+        ctx.strokeStyle = animRgba(o.color, Math.max(0, Math.min(1, f * f * 0.95 * activity * lineMul)));
+        ctx.lineWidth = o.width * (0.35 + 0.65 * f);
+        ctx.stroke();
+      }
+      prevP = p; prevFront = p.front;
+    }
+    const pHead = orbitPoint(o, headT);
+    if (pHead.front) flare(pHead, o, 0.95 * activity, 30);
+  }
+}
+
+/* ---------- тест соединения: шкала, профиль скорости, конвейер ---------- */
+function drawTestScene() {
+  drawGauge();
+  drawSpark();
+  drawStage();
+}
+
+function drawGauge() {
+  const cv = setupCanvas('ct-gauge');
+  if (!cv) return;
+  const ctx = cv.ctx, w = cv.w, h = cv.h;
+  const P = palette();
+  const running = !!(ctState && ctState.running);
+  const cx = w / 2, cy = h / 2;
+  const r = Math.max(10, Math.min(w, h) / 2 - 14);
+  const stroke = Math.max(6, r * 0.115);
+  const frac = Math.max(0, Math.min(1, ctVis.frac));
+  const shimmer = ctVis.shimmer;
+  const start = 135 * Math.PI / 180;
+  const total = 270 * Math.PI / 180;
+
+  if (running) {
+    ctx.save();
+    ctx.beginPath(); ctx.arc(cx, cy, Math.max(4, r - stroke * 0.45), 0, Math.PI * 2); ctx.clip();
+    ctx.translate(cx, cy);
+    ctx.rotate(shimmer * Math.PI * 2);
+    const sweep = 52 * Math.PI / 180;
+    for (let i = 0; i < 14; i++) {
+      const a0 = sweep * i / 14, a1 = sweep * (i + 1) / 14;
+      const f = (i + 1) / 14;
+      ctx.beginPath(); ctx.moveTo(0, 0); ctx.arc(0, 0, r, a0, a1); ctx.closePath();
+      ctx.fillStyle = animRgba(P.cyan, 0.13 * Math.pow(f, 1.5));
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  const ticks = 48;
+  for (let i = 0; i <= ticks; i++) {
+    const tf = i / ticks;
+    const ang = start + total * tf;
+    const major = i % 4 === 0;
+    const lit = frac > 0.03 && tf <= frac + 0.002;
+    const inner = r + stroke * 0.55;
+    const outer = r + stroke * (major ? 1.05 : 0.82);
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(ang) * inner, cy + Math.sin(ang) * inner);
+    ctx.lineTo(cx + Math.cos(ang) * outer, cy + Math.sin(ang) * outer);
+    ctx.strokeStyle = lit
+      ? animRgba(running ? P.cyan : P.green, running ? 0.8 : 0.58)
+      : animRgba(P.border, major ? 0.7 : 0.3);
+    ctx.lineWidth = major ? 1.4 : 1;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+  }
+
+  ctx.beginPath(); ctx.arc(cx, cy, r, start, start + total);
+  ctx.strokeStyle = animRgba(P.border, 0.42);
+  ctx.lineWidth = stroke; ctx.lineCap = 'round'; ctx.stroke();
+
+  const end = start + total * frac;
+  if (frac > 0.001) {
+    ctx.beginPath(); ctx.arc(cx, cy, r, start, end);
+    ctx.strokeStyle = animRgba(P.cyan, 0.16);
+    ctx.lineWidth = stroke * 1.9; ctx.lineCap = 'round'; ctx.stroke();
+
+    ctx.beginPath(); ctx.arc(cx, cy, r, start, end);
+    let grad = null;
+    try {
+      if (typeof ctx.createConicGradient === 'function') {
+        grad = ctx.createConicGradient(start, cx, cy);
+        grad.addColorStop(0, 'rgb(' + P.violet + ')');
+        grad.addColorStop(0.16, 'rgb(' + P.blue + ')');
+        grad.addColorStop(0.38, 'rgb(' + P.cyan + ')');
+        grad.addColorStop(0.62, 'rgb(' + P.green + ')');
+        grad.addColorStop(0.75, 'rgb(' + P.cyan + ')');
+      }
+    } catch (_) { grad = null; }
+    ctx.strokeStyle = grad || ('rgb(' + P.cyan + ')');
+    ctx.lineWidth = stroke; ctx.lineCap = 'round'; ctx.stroke();
+
+    if (running || frac > 0.01) {
+      const dotCount = 7;
+      for (let i = 0; i < dotCount; i++) {
+        const f = (((shimmer * 1.35) + i / dotCount) % 1) * frac;
+        const da = start + total * f;
+        const px = cx + Math.cos(da) * r, py = cy + Math.sin(da) * r;
+        const trail = 0.30 + 0.70 * (i / dotCount);
+        ctx.beginPath(); ctx.arc(px, py, 5.5, 0, Math.PI * 2);
+        ctx.fillStyle = animRgba(P.cyan, 0.22 * trail); ctx.fill();
+        ctx.beginPath(); ctx.arc(px, py, 1.5, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(255,255,255,' + (0.82 * trail).toFixed(2) + ')'; ctx.fill();
+      }
+    }
+    const ex = cx + Math.cos(end) * r, ey = cy + Math.sin(end) * r;
+    ctx.beginPath(); ctx.arc(ex, ey, 9, 0, Math.PI * 2);
+    ctx.fillStyle = animRgba(P.cyan, 0.22); ctx.fill();
+    ctx.beginPath(); ctx.arc(ex, ey, 3, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,255,255,.96)'; ctx.fill();
+  }
+
+  if (ctVis.peakFrac > 0.02) {
+    const pa = start + total * Math.min(1, ctVis.peakFrac);
+    const p1x = cx + Math.cos(pa) * (r - stroke * 0.6), p1y = cy + Math.sin(pa) * (r - stroke * 0.6);
+    const p2x = cx + Math.cos(pa) * (r + stroke * 0.82), p2y = cy + Math.sin(pa) * (r + stroke * 0.82);
+    ctx.beginPath(); ctx.moveTo(p1x, p1y); ctx.lineTo(p2x, p2y);
+    ctx.strokeStyle = 'rgba(255,255,255,.88)'; ctx.lineWidth = 1.8; ctx.lineCap = 'round'; ctx.stroke();
+    ctx.beginPath(); ctx.arc(p2x, p2y, 4.2, 0, Math.PI * 2);
+    ctx.fillStyle = animRgba(P.green, 0.32); ctx.fill();
+    ctx.beginPath(); ctx.arc(p2x, p2y, 1.8, 0, Math.PI * 2);
+    ctx.fillStyle = animRgba(P.green, 0.95); ctx.fill();
+  }
+
+  const r2 = r - stroke * 1.25;
+  if (r2 > 8) {
+    ctx.beginPath(); ctx.arc(cx, cy, r2, start, start + total);
+    ctx.strokeStyle = animRgba(P.border, 0.36); ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.stroke();
+    const upFrac = Math.max(0, Math.min(1, ctVis.up / 100));
+    if (upFrac > 0.001) {
+      const upEnd = start + total * upFrac;
+      ctx.beginPath(); ctx.arc(cx, cy, r2, start, upEnd);
+      ctx.strokeStyle = animRgba(P.green, 0.20); ctx.lineWidth = 5; ctx.lineCap = 'round'; ctx.stroke();
+      ctx.beginPath(); ctx.arc(cx, cy, r2, start, upEnd);
+      ctx.strokeStyle = animRgba(P.green, 0.92); ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.stroke();
+      const ux = cx + Math.cos(upEnd) * r2, uy = cy + Math.sin(upEnd) * r2;
+      ctx.beginPath(); ctx.arc(ux, uy, 2.2, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255,255,255,.92)'; ctx.fill();
+    }
+  }
+
+  const pulse = 0.72 + 0.28 * Math.sin(shimmer * Math.PI * 2);
+  const bg = ctx.createRadialGradient(cx, cy, 0, cx, cy, r * 0.86);
+  bg.addColorStop(0, animRgba(P.violet, 0.18 * pulse));
+  bg.addColorStop(0.55, animRgba(P.cyan, 0.06 * pulse));
+  bg.addColorStop(1, animRgba(P.cyan, 0));
+  ctx.fillStyle = bg;
+  ctx.beginPath(); ctx.arc(cx, cy, r * 0.86, 0, Math.PI * 2); ctx.fill();
+}
+
+function drawSpark() {
+  const cv = setupCanvas('ct-spark');
+  if (!cv) return;
+  const ctx = cv.ctx, w = cv.w, h = cv.h;
+  const P = palette();
+  const running = !!(ctState && ctState.running);
+  const left = 8, right = w - 8, top = 6, bottom = h - 8;
+
+  for (let i = 1; i <= 3; i++) {
+    const y = top + (bottom - top) * i / 4;
+    ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(right, y);
+    ctx.strokeStyle = animRgba(P.border, 0.16); ctx.lineWidth = 1; ctx.stroke();
+  }
+  for (let i = 1; i <= 5; i++) {
+    const x = left + (right - left) * i / 6;
+    ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, bottom);
+    ctx.strokeStyle = animRgba(P.border, 0.08); ctx.lineWidth = 1; ctx.stroke();
+  }
+
+  const scanX = left + (right - left) * (((ctVis.sparkT + 0.18) % 1) || 0);
+  ctx.beginPath(); ctx.moveTo(scanX, top); ctx.lineTo(scanX, bottom);
+  ctx.strokeStyle = animRgba(P.cyan, running ? 0.20 : 0.07); ctx.lineWidth = 1.2; ctx.stroke();
+
+  const data = ctSeries.slice(-36);
+  if (!data.length) {
+    const midY = (top + bottom) * 0.56;
+    const pls = 0.5 + 0.5 * Math.sin(ctVis.sparkT * Math.PI * 2);
+    for (let k = 0; k < 2; k++) {
+      ctx.beginPath();
+      const steps = 48;
+      for (let i = 0; i <= steps; i++) {
+        const f = i / steps;
+        const x = left + (right - left) * f;
+        const amp = (bottom - top) * (k === 0 ? 0.22 : 0.14) * (k === 0 ? 0.65 + 0.35 * pls : 1);
+        const y = midY + Math.sin(f * 9.5 + ctVis.sparkT * 7.2 + k * 2.1) * amp;
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = animRgba(k === 0 ? P.cyan : P.violet, k === 0 ? 0.60 : 0.32);
+      ctx.lineWidth = k === 0 ? 2.2 : 1.4;
+      ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.stroke();
+    }
+    return;
+  }
+
+  const maxVal = Math.max(1, ...data);
+  const n = data.length;
+  const pts = data.map((v, i) => {
+    const fx = n === 1 ? 1 : i / (n - 1);
+    return [left + (right - left) * fx, bottom - (bottom - top) * Math.min(1, Math.max(0, v / maxVal))];
+  });
+
+  ctx.beginPath(); traceSmooth(ctx, pts);
+  ctx.lineTo(pts[n - 1][0], bottom); ctx.lineTo(pts[0][0], bottom); ctx.closePath();
+  const fg = ctx.createLinearGradient(0, top, 0, bottom);
+  fg.addColorStop(0, animRgba(P.cyan, 0.28));
+  fg.addColorStop(0.55, animRgba(P.blue, 0.10));
+  fg.addColorStop(1, animRgba(P.blue, 0));
+  ctx.fillStyle = fg; ctx.fill();
+
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.beginPath(); traceSmooth(ctx, pts);
+  ctx.strokeStyle = animRgba(P.cyan, 0.18); ctx.lineWidth = 7; ctx.stroke();
+  ctx.beginPath(); traceSmooth(ctx, pts);
+  const lg = ctx.createLinearGradient(left, 0, right, 0);
+  lg.addColorStop(0, 'rgb(' + P.violet + ')');
+  lg.addColorStop(0.5, 'rgb(' + P.cyan + ')');
+  lg.addColorStop(1, 'rgb(' + P.green + ')');
+  ctx.strokeStyle = lg; ctx.lineWidth = 2.4; ctx.stroke();
+
+  for (let i = 0; i < n; i += 3) {
+    ctx.beginPath(); ctx.arc(pts[i][0], pts[i][1], 1.4, 0, Math.PI * 2);
+    ctx.fillStyle = animRgba(P.cyan, 0.55); ctx.fill();
+  }
+  const head = pts[n - 1];
+  const hp = 0.5 + 0.5 * Math.sin(ctVis.sparkT * Math.PI * 2);
+  ctx.beginPath(); ctx.arc(head[0], head[1], 7.5, 0, Math.PI * 2);
+  ctx.fillStyle = animRgba(P.cyan, 0.25 * (0.7 + 0.3 * hp)); ctx.fill();
+  ctx.beginPath(); ctx.arc(head[0], head[1], 2.4, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(255,255,255,.95)'; ctx.fill();
+}
+
+function drawStage() {
+  const cv = setupCanvas('ct-stage');
+  if (!cv) return;
+  const ctx = cv.ctx, w = cv.w, h = cv.h;
+  const P = palette();
+  const running = !!(ctState && ctState.running);
+  const stages = (ctVis.stages && ctVis.stages.length === 4) ? ctVis.stages : ['pending', 'pending', 'pending', 'pending'];
+  const y = h * 0.5;
+  const step = w / 4;
+  const centers = [0, 1, 2, 3].map(i => step * (i + 0.5));
+  const activeIdx = stages.indexOf('active');
+  const pulse = 0.5 + 0.5 * Math.sin(ctVis.shimmer * Math.PI * 2);
+  ctx.lineCap = 'round';
+
+  for (let i = 0; i < 3; i++) {
+    const x1 = centers[i], x2 = centers[i + 1];
+    const done = stages[i] === 'done';
+    ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(x2, y);
+    ctx.strokeStyle = done ? animRgba(P.cyan, 0.65) : animRgba(P.border, 0.55);
+    ctx.lineWidth = 2; ctx.stroke();
+    const activeSeg = running && (activeIdx === i || (activeIdx === -1 && stages[i] === 'done' && stages[i + 1] === 'done'));
+    if (activeSeg) {
+      const f = (ctVis.shimmer * 1.6 + i * 0.33) % 1;
+      const px = x1 + (x2 - x1) * f;
+      ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(px, y);
+      ctx.strokeStyle = animRgba(P.cyan, 0.35); ctx.lineWidth = 2.4; ctx.stroke();
+      ctx.beginPath(); ctx.arc(px, y, 5.2, 0, Math.PI * 2);
+      ctx.fillStyle = animRgba(P.cyan, 0.30); ctx.fill();
+      ctx.beginPath(); ctx.arc(px, y, 2.1, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255,255,255,.95)'; ctx.fill();
+    }
+  }
+
+  stages.forEach((st, i) => {
+    const col = st === 'done' ? P.green : st === 'active' ? P.cyan : st === 'fail' ? P.red : P.border;
+    const rad = 8;
+    const px = centers[i];
+    if (st === 'active') {
+      ctx.beginPath(); ctx.arc(px, y, rad + 4 + pulse * 3, 0, Math.PI * 2);
+      ctx.fillStyle = animRgba(col, 0.12 + 0.10 * pulse); ctx.fill();
+      ctx.beginPath(); ctx.arc(px, y, rad + 2, 0, Math.PI * 2);
+      ctx.strokeStyle = animRgba(col, 0.35); ctx.lineWidth = 1.5; ctx.stroke();
+    }
+    ctx.beginPath(); ctx.arc(px, y, rad, 0, Math.PI * 2);
+    ctx.fillStyle = P.light ? '#FFFFFF' : 'rgb(' + P.ink + ')'; ctx.fill();
+    ctx.beginPath(); ctx.arc(px, y, rad, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgb(' + col + ')'; ctx.lineWidth = 2; ctx.stroke();
+    if (st === 'done') {
+      ctx.beginPath(); ctx.arc(px, y, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = animRgba(col, 0.25); ctx.fill();
+      ctx.beginPath(); ctx.arc(px, y, 2, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255,255,255,.92)'; ctx.fill();
+    } else if (st === 'active') {
+      ctx.beginPath(); ctx.arc(px, y, 3, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255,255,255,.92)'; ctx.fill();
+    } else if (st === 'fail') {
+      ctx.beginPath(); ctx.arc(px, y, 2.6, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgb(' + P.red + ')'; ctx.fill();
+    } else {
+      ctx.beginPath(); ctx.arc(px, y, 1.8, 0, Math.PI * 2);
+      ctx.fillStyle = animRgba(P.border, 0.85); ctx.fill();
+    }
+  });
+}
+
+/* ---------- единый rAF-цикл: только на активном экране и только при VPN on/connecting ---------- */
+function viewIsOn(id) {
+  const v = document.getElementById(id);
+  return !!(v && v.classList.contains('on'));
+}
+function bodyIsActive() {
+  return document.body.classList.contains('on') || document.body.classList.contains('connecting');
+}
+function heroIsRunning() { return viewIsOn('v-connect') && bodyIsActive(); }
+function testIsRunning() { return viewIsOn('v-test') && bodyIsActive(); }
+function animNeedsLoop() {
+  if (document.hidden || mqReduce.matches) return false;
+  return heroIsRunning() || testIsRunning();
+}
+function startAnimLoop() {
+  if (anim.raf) return;
+  anim.last = 0;
+  anim.raf = requestAnimationFrame(animFrame);
+}
+function stopAnimLoop() {
+  if (anim.raf) {
+    cancelAnimationFrame(anim.raf);
+    anim.raf = 0;
+  }
+}
+function animFrame(ts) {
+  anim.raf = 0;
+  if (!animNeedsLoop()) return;
+  const now = typeof ts === 'number' ? ts : performance.now();
+  let dt = anim.last ? (now - anim.last) / 1000 : 0.016;
+  anim.last = now;
+  dt = Math.max(0, Math.min(0.1, dt));
+  if (heroIsRunning()) {
+    anim.phase = (anim.phase + dt / 2.4) % 1;
+    anim.spin = (anim.spin + dt / 9) % 1;
+    anim.orbitAngle = (anim.orbitAngle + dt / 18) % 1;
+    anim.pulseT = (anim.pulseT + dt / 3.2) % 1;
+  }
+  anim.graphScan = (anim.graphScan + dt / 2.6) % 1;
+  ctVis.shimmer = (ctVis.shimmer + dt / 2.4) % 1;
+  ctVis.sparkT = (ctVis.sparkT + dt / 4.6) % 1;
+  const k = 1 - Math.exp(-dt * 7.5);
+  ctVis.frac += (ctVis.target - ctVis.frac) * k;
+  const ku = Math.min(1, dt * 10);
+  ctVis.down += (ctVis.downTarget - ctVis.down) * ku;
+  ctVis.up += (ctVis.upTarget - ctVis.up) * ku;
+
+  if (viewIsOn('v-connect')) {
+    drawHero();
+    if (document.body.classList.contains('on')) drawGraphMotion(speedHist);
+  }
+  if (viewIsOn('v-test')) drawTestScene();
+  anim.raf = requestAnimationFrame(animFrame);
+}
+function animKick() {
+  if (!animNeedsLoop()) {
+    ctVis.frac = ctVis.target;
+    ctVis.down = ctVis.downTarget;
+    ctVis.up = ctVis.upTarget;
+  }
+  if (viewIsOn('v-connect')) {
+    drawHero();
+    drawGraph(speedHist, !!(state && state.connected));
+  }
+  if (viewIsOn('v-test')) drawTestScene();
+  if (animNeedsLoop()) startAnimLoop(); else stopAnimLoop();
+}
+document.addEventListener('visibilitychange', function () {
+  if (document.hidden) stopAnimLoop(); else animKick();
+});
+if (mqReduce.addEventListener) mqReduce.addEventListener('change', animKick);
+window.addEventListener('resize', function () {
+  if (!animNeedsLoop()) animKick();
+});
+
 /* ---------- запуск ---------- */
 (async function boot() {
   // Биндинги Wails вставляются в <head>, но на медленной машине успевают
@@ -1488,6 +2369,7 @@ function wireAuth() {
     applyLookFromSettings();
     renderState(await a.GetState());
     renderNodes(await a.GetNodes());
+    try { renderConnTest(await a.ConnTestState()); } catch (_) {}
     // Замеряем задержку сразу в фоне: до ручного клика все узлы показывали
     // одинаковые «300 мс», что вводило в заблуждение.
     setTimeout(async () => {
@@ -1520,6 +2402,7 @@ function wireAuth() {
       // присылает сообщение, только если версия действительно новее.
       window.runtime.EventsOn('update', msg => { if (msg) toast(msg); });
     }
+    animKick();
   } catch (e) {
     notice('Ошибка запуска: ' + String(e && e.message ? e.message : e));
   }
