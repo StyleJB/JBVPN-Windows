@@ -26,7 +26,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-const appVersion = "1.11.32"
+const appVersion = "1.11.33"
 
 // appBuild — дата сборки для окна «О программе» (одна строка, чтобы
 // обновлять её вместе с версией, а не искать по разметке).
@@ -157,6 +157,10 @@ func NewApp() *App {
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	rotateLogIfNeeded()
+	// Прошлый запуск мог завершиться аварийно в Mixed/Прокси: тогда в реестре
+	// остаётся ProxyEnable=1 на мёртвый 127.0.0.1:10819/10808, и браузеры
+	// показывают «нет интернета» ещё до подключения. Снимаем только свой прокси.
+	clearOwnStaleSystemProxy()
 	// Сессия могла появиться после старта (логин в старом клиенте) — читаем
 	// её ещё раз и подтягиваем конфигурацию с сервера в фоне.
 	a.session = LoadSession()
@@ -180,9 +184,15 @@ func (a *App) startup(ctx context.Context) {
 	go a.smartScheduleLoop()
 	go func() {
 		_ = a.reload()
-		_ = a.GetApps()
 		a.pushState()
-		a.autoUpdateCheck()
+		// Скан приложений и проверка обновлений не должны задерживать
+		// подключение: на слабом ПК/при медленной сети они отнимали десятки
+		// секунд до старта xray. Запускаем их параллельно в фоне.
+		go func() {
+			_ = a.GetApps()
+			a.pushState()
+		}()
+		go a.autoUpdateCheck()
 		// «Подключаться автоматически»: соединение поднимаем уже после того,
 		// как окно отрисовалось, — иначе первый кадр ждал бы 12 секунд.
 		on, _ := a.settings["autoconnect"].(bool)
@@ -1400,7 +1410,7 @@ func (a *App) diagnosticsReport(redact bool) string {
 		exists, enabled := tunAdapterInfo(iface)
 		fmt.Fprintf(&b, "TUN %s: exists=%v enabled=%v\n", iface, exists, enabled)
 	}
-	for _, p := range []int{10809, 10819, 19090} {
+	for _, p := range []int{10809, 10819, core.SBTestPort, 19090} {
 		fmt.Fprintf(&b, "Порт %d: %v\n", p, diagPortOpen(p))
 	}
 
@@ -1638,7 +1648,7 @@ func (a *App) fetchLatest() (latestInfo, error) {
 
 	clients := []*http.Client{updateClient(nil)}
 	if connected {
-		proxyURL := &url.URL{Scheme: "http", Host: fmt.Sprintf("127.0.0.1:%d", core.SBMixedPort)}
+		proxyURL := &url.URL{Scheme: "http", Host: fmt.Sprintf("127.0.0.1:%d", core.SBTestPort)}
 		clients = append(clients, updateClient(proxyURL))
 	}
 

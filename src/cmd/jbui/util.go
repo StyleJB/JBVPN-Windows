@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -180,6 +181,44 @@ func autostartEnabled() bool {
 	defer k.Close()
 	v, _, err := k.GetStringValue("JBVPN")
 	return err == nil && strings.TrimSpace(v) != ""
+}
+
+// boostProcess поднимает приоритет ядра (xray/sing-box): на слабом ПК окно
+// WebView2 и другие процессы не должны задерживать старт TUN и обработку
+// трафика. Ядра почти всё время ждут сеть, поэтому высокий приоритет
+// безопасен (окно и фоновая анимация не блокируются).
+func boostProcess(cmd *exec.Cmd) {
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_SET_INFORMATION, false, uint32(cmd.Process.Pid))
+	if err != nil {
+		return
+	}
+	defer windows.CloseHandle(h)
+	_ = windows.SetPriorityClass(h, windows.HIGH_PRIORITY_CLASS)
+}
+
+// clearOwnStaleSystemProxy снимает системный прокси, оставшийся от аварийно
+// завершённого прошлого запуска (Mixed/Прокси). Чужие настройки прокси не трогаем.
+func clearOwnStaleSystemProxy() {
+	k, err := registry.OpenKey(registry.CURRENT_USER,
+		`Software\Microsoft\Windows\CurrentVersion\Internet Settings`, registry.QUERY_VALUE|registry.SET_VALUE)
+	if err != nil {
+		return
+	}
+	defer k.Close()
+	en, _, err := k.GetIntegerValue("ProxyEnable")
+	if err != nil || en == 0 {
+		return
+	}
+	srv, _, err := k.GetStringValue("ProxyServer")
+	if err != nil {
+		return
+	}
+	if strings.Contains(srv, "127.0.0.1:10819") || strings.Contains(srv, "127.0.0.1:10808") {
+		_ = setSystemProxy(false, "")
+	}
 }
 
 // hideWindow не даёт консольному sing-box мигнуть чёрным окном.

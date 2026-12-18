@@ -6,6 +6,59 @@ import (
 	"testing"
 )
 
+// «Тест соединения» ходит через отдельный локальный порт test-in, который
+// маршрутизируется в proxy до правил разделения и обхода RU — иначе замер
+// уходил бы напрямую мимо VPN.
+func TestSingBoxTestInboundAlwaysProxy(t *testing.T) {
+	for _, mode := range []string{ModeProxy, ModeTun} {
+		sp := &SplitConfig{Enabled: true, Mode: "include", Exes: []string{`C:\x\app.exe`}, BypassRu: true}
+		data, err := BuildSingBoxChainedStackMulti(mode, sp, "system", []string{"179.254.95.117"}, []string{"node.example"})
+		if err != nil {
+			t.Fatalf("build %s: %v", mode, err)
+		}
+		var cfg struct {
+			Inbounds []struct {
+				Type       string `json:"type"`
+				Tag        string `json:"tag"`
+				ListenPort int    `json:"listen_port"`
+			} `json:"inbounds"`
+			Route struct {
+				Rules []map[string]any `json:"rules"`
+			} `json:"route"`
+		}
+		if err := json.Unmarshal(data, &cfg); err != nil {
+			t.Fatalf("json: %v", err)
+		}
+		foundInbound := false
+		for _, in := range cfg.Inbounds {
+			if in.Tag == "test-in" && in.Type == "mixed" && in.ListenPort == SBTestPort {
+				foundInbound = true
+			}
+		}
+		if !foundInbound {
+			t.Errorf("%s: нет inbound test-in на порту %d", mode, SBTestPort)
+		}
+		testRuleBeforeSplit := false
+		for _, rule := range cfg.Route.Rules {
+			if in, ok := rule["inbound"].([]any); ok && len(in) > 0 && in[0] == "test-in" {
+				if rule["outbound"] == "proxy" {
+					testRuleBeforeSplit = true
+				}
+				break
+			}
+			if _, ok := rule["process_path"]; ok {
+				break
+			}
+			if _, ok := rule["domain_suffix"]; ok {
+				break
+			}
+		}
+		if !testRuleBeforeSplit {
+			t.Errorf("%s: правило test-in → proxy отсутствует или стоит после split/bypassRu", mode)
+		}
+	}
+}
+
 // DNS в sing-box не должен уходить открытым UDP к публичным резолверам:
 // в РФ такой трафик режется, и любое имя перестаёт резолвиться, хотя
 // туннель работает. Разрешён только DoH через туннель (detour proxy).

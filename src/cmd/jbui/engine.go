@@ -165,6 +165,11 @@ func (e *engine) connectLinks(links []string, o engOpts) error {
 	// Системный прокси гасим до старта: если прошлый запуск упал на середине,
 	// в реестре остался бы мёртвый 127.0.0.1:10808 и «нет интернета».
 	_ = setSystemProxy(false, "")
+	// Осиротевший sing-box прошлой сессии и его маршруты убираем ДО запуска
+	// нового ядра. Раньше это делалось уже после старта xray/в фоне и на слабом
+	// ПК могло пересечься с созданием нового TUN.
+	killStaleCores()
+	cleanupTunRoutes()
 
 	var errRun error
 	switch o.Mode {
@@ -234,10 +239,10 @@ func (e *engine) startChain(vs []*core.VLESS, links []string, hostIPs, hostNames
 		}
 	}()
 	// Ждём порт, но следим и за процессом: если Xray упал (битая ссылка,
-	// занят порт), незачем ждать все 25 секунд — сразу показываем причину.
-	// 25 с — запас на первый запуск после установки: антивирус может
-	// сканировать xray.exe несколько секунд, и старые 10 с не хватало.
-	if ok, why := e.waitReady(core.SocksPort, 25*time.Second, xcmd); !ok {
+	// занят порт), незачем ждать все 30 секунд — сразу показываем причину.
+	// 30 с — запас на первый запуск после установки: антивирус или тяжёлая
+	// анимация окна на слабом ПК могут задержать старт ядра.
+	if ok, why := e.waitReady(core.SocksPort, 30*time.Second, xcmd); !ok {
 		e.killOne(xcmd)
 		waitNoProcess("xray.exe", 2*time.Second)
 		if processAlive("xray.exe") {
@@ -264,31 +269,23 @@ func (e *engine) startChain(vs []*core.VLESS, links []string, hostIPs, hostNames
 		stacks = []string{"system", "gvisor"}
 	}
 
-	// Адаптер от прошлой сессии Wintun не переиспользует: он открывает его как
-	// чужое устройство и может залипнуть на десятки секунд, а если от адаптера
-	// остался «призрак» в PnP — падает с ERROR_ALREADY_EXISTS. Поэтому сначала
-	// добиваем ядра прошлой сессии, потом убираем адаптер, а если имя всё равно
-	// занято — берём следующее.
+	// Уникальное имя на каждую сессию: в PnP Windows могут оставаться
+	// «призрачные» Wintun-устройства (например, старый JBVPN), которых не
+	// видно в netsh/Get-NetAdapter, но Wintun падает на них с ERROR_ALREADY_EXISTS
+	// («Cannot create a file when that file already exists»). Свободное имя
+	// создаётся за 1–3 с; медленный старт TUN раньше был из-за тяжёлой анимации
+	// окна WebView2, а не из-за имени адаптера.
 	if sbMode != core.ModeProxy && !e.tunRepaired {
-		// Один раз на подключение: если первый узел не подошёл, второй не
-		// должен снова тратить до 10 секунд на ту же уборку.
-		killStaleCores()
-		// Маршруты прошлой аварийной сессии снимаем до создания адаптера:
-		// иначе direct-соединение самого ядра уходит в мёртвый TUN и падает
-		// по таймауту (в журнале — i/o timeout к живому узлу и DNS deadline).
-		cleanupTunRoutes()
-		// Старые JBVPN* не удаляем синхронно: это десятки секунд PowerShell/PnP
-		// и именно из-за этого подключение занимало ~40 с. Новое уникальное имя
-		// не конфликтует с остатками; уборку старых делаем в фоне после
-		// отключения (см. Disconnect).
+		// Осиротевшие ядра и старые маршруты уже убраны в connectLinks до
+		// запуска транспорта; здесь только выбираем имя адаптера.
 		name := freshTunName()
+		if name == "" {
+			name = tunIfaceName
+		}
 		core.SetTunInterfaceName(name)
 		e.mu.Lock()
 		e.tunName = name
 		e.mu.Unlock()
-		if name != tunIfaceName {
-			e.note("TUN: адаптер " + tunIfaceName + " остался в системе и не удалился — работаю через " + name)
-		}
 		e.tunRepaired = true
 	}
 
@@ -512,6 +509,7 @@ func (e *engine) spawn(exe, cfgPath, tag string) (*exec.Cmd, int64, error) {
 		}
 		return nil, off, err
 	}
+	boostProcess(cmd)
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	e.mu.Lock()
@@ -552,16 +550,16 @@ func (e *engine) waitReady(port int, d time.Duration, cmd *exec.Cmd) (bool, stri
 	return false, fmt.Sprintf("за %d с порт %d не открылся", int(d/time.Second), port)
 }
 
-// waitReadyTun ждёт локальный порт sing-box, но с запасом по времени: первое
-// открытие Wintun-адаптера на части систем идёт десятки секунд, и sing-box
-// пишет "open interface take too much time to finish!". Раньше ожидание
-// обрывалось на 15-й секунде, и подключение падало, хотя TUN вот-вот встал.
+// waitReadyTun ждёт локальный порт sing-box. Wintun на слабых ПК и при
+// антивирусной проверке иногда открывает адаптер 15–25 с, при этом sing-box
+// пишет только предупреждение "starting tun interface take too much time to
+// finish!" и продолжает работу — поэтому не убиваем его раньше 35 с.
 func (e *engine) waitReadyTun(port int, cmd *exec.Cmd, logOff int64) (bool, string) {
-	const soft = 10 * time.Second // обычный старт
-	const hard = 18 * time.Second // залипший Wintun: быстрее уходим на новое имя
+	const limit = 35 * time.Second
+	const warnAt = 10 * time.Second
 	start := time.Now()
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
-	slow := false
+	warned := false
 	for {
 		if c, err := net.DialTimeout("tcp", addr, 300*time.Millisecond); err == nil {
 			c.Close()
@@ -578,20 +576,17 @@ func (e *engine) waitReadyTun(port int, cmd *exec.Cmd, logOff int64) (bool, stri
 			}
 		}
 		el := time.Since(start)
-		if el > soft && !slow {
-			l := strings.ToLower(tailSince(logOff, 8))
+		if el > warnAt && !warned {
+			l := strings.ToLower(tailSince(logOff, 12))
 			if strings.Contains(l, "take too much time") || strings.Contains(l, "open interface") {
-				slow = true
-				e.note("TUN открывается медленно — ждём до 25 с")
+				warned = true
+				e.note("TUN открывается медленно — ждём до 35 с")
 			}
 		}
-		if slow && el > hard {
-			return false, "адаптер TUN открывался дольше 25 с — Windows не может создать виртуальный адаптер"
+		if el > limit {
+			return false, fmt.Sprintf("за %d с порт %d не открылся", int(limit/time.Second), port)
 		}
-		if !slow && el > soft+10*time.Second {
-			return false, fmt.Sprintf("за %d с порт %d не открылся", int(el/time.Second), port)
-		}
-		time.Sleep(250 * time.Millisecond)
+		time.Sleep(200 * time.Millisecond)
 	}
 }
 

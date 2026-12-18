@@ -341,6 +341,14 @@ func BuildSingBoxChainedStackMulti(mode string, sp *SplitConfig, stack string, h
 	dns := buildSingBoxDNS(sp.BlockIPv6)
 
 	rules := []any{map[string]any{"action": "sniff"}}
+	// Локальный порт «Теста соединения» и замера скорости всегда идёт через
+	// VPN-узел — до правил разделения приложений и обхода российских сайтов.
+	// Иначе в режиме «только выбранные» (или для .ru-адресов) замер уходил бы
+	// напрямую через провайдера и показывал чужой IP/скорость домашнего канала.
+	rules = append(rules, map[string]any{
+		"inbound":  []string{"test-in"},
+		"outbound": "proxy",
+	})
 	// Ядра обязаны ходить мимо правил разделения: соединение самого Xray с
 	// узлом иначе попадёт в TUN, вернётся в socks этого же Xray — петля.
 	rules = append(rules, map[string]any{
@@ -422,11 +430,18 @@ func BuildSingBoxChainedStackMulti(mode string, sp *SplitConfig, stack string, h
 	}
 
 	var inbounds []any
+	// test-in — отдельный локальный mixed-порт для «Теста соединения» и
+	// замера скорости. Он маршрутизируется в proxy первым правилом, поэтому
+	// измерения всегда идут через VPN-узел, независимо от раздельного туннеля.
+	testIn := map[string]any{
+		"type": "mixed", "tag": "test-in",
+		"listen": "127.0.0.1", "listen_port": SBTestPort,
+	}
 	if mode == ModeProxy {
 		inbounds = append(inbounds, map[string]any{
 			"type": "mixed", "tag": "mixed-in",
 			"listen": "127.0.0.1", "listen_port": SBMixedPort,
-		})
+		}, testIn)
 	} else {
 		tun := map[string]any{
 			"type":           "tun",
@@ -459,7 +474,7 @@ func BuildSingBoxChainedStackMulti(mode string, sp *SplitConfig, stack string, h
 		inbounds = append(inbounds, tun, map[string]any{
 			"type": "mixed", "tag": "mixed-in",
 			"listen": "127.0.0.1", "listen_port": SBMixedPort,
-		})
+		}, testIn)
 	}
 
 	cfg := map[string]any{
@@ -488,6 +503,10 @@ func BuildSingBoxChainedStackMulti(mode string, sp *SplitConfig, stack string, h
 
 // ClashPort — локальный API статистики sing-box (только 127.0.0.1).
 const ClashPort = 19090
+
+// SBTestPort — локальный порт sing-box для «Теста соединения»/замера скорости.
+// Трафик с него всегда уходит в proxy-узел, минуя раздельный туннель и обход RU.
+const SBTestPort = 10821
 
 func fpOr(v, def string) string {
 	if strings.TrimSpace(v) == "" {

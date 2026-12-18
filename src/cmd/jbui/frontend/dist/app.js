@@ -38,6 +38,7 @@ function notice(text) {
 }
 
 let state = { connected: false };
+let modeSwitching = false;
 let nodes = [];
 let apps = [];
 let settings = {};
@@ -159,10 +160,17 @@ function renderState(st) {
   drawGraph(speedHist, on);
 
   const modeName = { tun: 'TUN', proxy: 'Прокси', mixed: 'Mixed' }[state.mode] || '';
-  $('#modes-hint').textContent = on && modeName
-    ? 'Режим: ' + modeName + '. Чтобы сменить — отключитесь.'
-    : 'TUN — весь трафик, Прокси — только браузеры, Mixed — и то и другое.';
-  $$('#modes button').forEach(b => { b.disabled = on || !!state.connecting || disconnecting; });
+  const modesHint = $('#modes-hint');
+  if (modesHint) {
+    modesHint.textContent = on && modeName
+      ? 'Режим: ' + modeName + '. Переключение сразу переподключит туннель.'
+      : 'TUN — весь трафик, Прокси — только браузеры, Mixed — и то и другое.';
+  }
+  // Кнопки режимов остаются доступными и при активном подключении: клик
+  // переключает режим с автоматическим переподключением (см. обработчик ниже).
+  $$('#modes button').forEach(b => {
+    b.disabled = typeof modeSwitching !== 'undefined' && modeSwitching || !!state.connecting || disconnecting;
+  });
 
   // подпись аккаунта
   const who = $('.side-foot .who');
@@ -1205,43 +1213,90 @@ function drawGraphMotion() {
 }
 
 /* ---------- режимы работы ---------- */
+const MODE_TITLES = { tun: 'TUN', proxy: 'Прокси', mixed: 'Mixed' };
 function renderMode(modes) {
   const cur = (modes && modes.mode) || 'mixed';
-  $$('#modes button').forEach(b => b.classList.toggle('on', b.dataset.mode === cur));
+  $$('#modes button').forEach(b => {
+    const on = b.dataset.mode === cur;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
   const hint = $('#modes-hint');
   if (hint && modes && modes.active) {
-    hint.textContent = 'Режим: ' + ({ tun: 'TUN', proxy: 'Прокси', mixed: 'Mixed' }[modes.active] || '') +
-      '. Чтобы сменить — отключитесь.';
+    hint.textContent = 'Режим: ' + (MODE_TITLES[modes.active] || '') +
+      '. Переключение в любом состоянии переподключит туннель.';
   }
 }
 
 $$('#modes button').forEach(btn => {
   btn.onclick = async () => {
     const a = App();
-    if (!a) return;
-    if (state.connected) { notice('Сначала отключитесь — режим меняется на выключенном соединении.'); return; }
-    $$('#modes button').forEach(b => b.classList.toggle('on', b === btn));
-    btn.disabled = true;
+    if (!a || modeSwitching) return;
+    const target = btn.dataset.mode;
+    const curBtn = btn.parentElement ? btn.parentElement.querySelector('button.on') : null;
+    if (curBtn && curBtn.dataset.mode === target) return;
+    modeSwitching = true;
+    $$('#modes button').forEach(b => b.disabled = true);
+    // Сразу подсвечиваем выбранную кнопку, чтобы клик был виден мгновенно.
+    $$('#modes button').forEach(b => {
+      const on = b === btn;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    const wasConnected = !!(state && state.connected);
+    const wasConnecting = !!(state && state.connecting);
     try {
-      await a.SetMode(btn.dataset.mode);
-      settings.mode = btn.dataset.mode;
+      if (wasConnected || wasConnecting) {
+        notice('Переключаю режим: ' + (MODE_TITLES[target] || target) + '…');
+        await a.Disconnect();
+        try { renderState(await a.GetState()); } catch (_) {}
+      }
+      try {
+        await a.SetMode(target);
+      } catch (e) {
+        const msg = String(e && e.message ? e.message : e);
+        if (msg.indexOf('администратор') >= 0) {
+          if (window.confirm('Режим ' + (MODE_TITLES[target] || target) +
+            ' создаёт сетевой адаптер и требует прав администратора.\n\nПерезапустить программу с правами администратора?')) {
+            try { await a.Elevate(); } catch (err) { notice(String(err && err.message ? err.message : err)); }
+            return;
+          }
+          const gm = await a.GetMode();
+          settings.mode = gm.mode;
+          renderMode(gm);
+          if (wasConnected || wasConnecting) {
+            try { await a.Connect(); } catch (_) {}
+          }
+          return;
+        }
+        throw e;
+      }
+      settings.mode = target;
       renderMode(await a.GetMode());
-      notice('');
+      if (wasConnected || wasConnecting) {
+        // SetMode сам переподключает только при прямом вызове из бэкенда;
+        // здесь мы уже отключились вручную, поэтому поднимаем туннель заново.
+        try {
+          await a.Connect();
+          notice('Режим переключён: ' + (MODE_TITLES[target] || target) + '.');
+        } catch (e) {
+          notice(String(e && e.message ? e.message : e));
+        }
+        try { renderState(await a.GetState()); } catch (_) {}
+      } else {
+        notice('');
+      }
     } catch (e) {
       const msg = String(e && e.message ? e.message : e);
-      if (msg.indexOf('администратор') >= 0) {
-        if (window.confirm('Режим ' + btn.dataset.mode.toUpperCase() +
-          ' создаёт сетевой адаптер и требует прав администратора.\n\nПерезапустить программу с правами администратора?')) {
-          try { await a.Elevate(); } catch (err) { notice(String(err && err.message ? err.message : err)); }
-        } else {
-          renderMode(await a.GetMode());
-        }
-      } else {
-        notice(msg);
-        renderMode(await a.GetMode());
+      toast(msg);
+      notice(msg);
+      try { renderMode(await a.GetMode()); } catch (_) {}
+      if (wasConnected || wasConnecting) {
+        try { await a.Connect(); } catch (_) {}
       }
     } finally {
-      btn.disabled = false;
+      modeSwitching = false;
+      try { renderState(await a.GetState()); } catch (_) {}
     }
   };
 });
@@ -2263,6 +2318,13 @@ function drawStage() {
 }
 
 /* ---------- единый rAF-цикл: только на активном экране и только при VPN on/connecting ---------- */
+// На слабых ПК (2 ядра / мало памяти) рисуем реже, а когда окно не в фокусе —
+// вообще останавливаем анимацию, чтобы WebView2 не занимал ядро CPU и не
+// тормозил запуск xray/sing-box и сам туннель.
+let animFocused = true;
+const isLowPowerPC = (typeof navigator !== 'undefined') &&
+  (((navigator.hardwareConcurrency || 4) <= 2) || ((navigator.deviceMemory || 8) <= 4));
+const animMinMs = isLowPowerPC ? 85 : 34;
 function viewIsOn(id) {
   const v = document.getElementById(id);
   return !!(v && v.classList.contains('on'));
@@ -2271,9 +2333,16 @@ function bodyIsActive() {
   return document.body.classList.contains('on') || document.body.classList.contains('connecting');
 }
 function heroIsRunning() { return viewIsOn('v-connect') && bodyIsActive(); }
-function testIsRunning() { return viewIsOn('v-test') && bodyIsActive(); }
+// «Тест соединения» анимируем только пока идёт замер: после «Готово» кадр статичен.
+function testIsRunning() {
+  return viewIsOn('v-test') && bodyIsActive() && !!(ctState && ctState.running);
+}
 function animNeedsLoop() {
-  if (document.hidden || mqReduce.matches) return false;
+  // На слабых ПК (2 ядра) canvas-анимация не запускается вовсе: кадр
+  // перерисовывается только по событиям состояния/замера. Это оставляет
+  // CPU ядрам xray/sing-box и не даёт TUN-соединению «зависать» на старте.
+  if (isLowPowerPC) return false;
+  if (document.hidden || !animFocused || mqReduce.matches) return false;
   return heroIsRunning() || testIsRunning();
 }
 function startAnimLoop() {
@@ -2291,6 +2360,12 @@ function animFrame(ts) {
   anim.raf = 0;
   if (!animNeedsLoop()) return;
   const now = typeof ts === 'number' ? ts : performance.now();
+  // Троттлинг кадров: на 2-ядерном ПК ~12 fps вместо 60 — визуально плавно,
+  // а нагрузка на CPU в разы ниже (раньше WebView2 занимал ~100% ядра).
+  if (anim.last && now - anim.last < animMinMs) {
+    anim.raf = requestAnimationFrame(animFrame);
+    return;
+  }
   let dt = anim.last ? (now - anim.last) / 1000 : 0.016;
   anim.last = now;
   dt = Math.max(0, Math.min(0.1, dt));
@@ -2316,6 +2391,7 @@ function animFrame(ts) {
   if (viewIsOn('v-test')) drawTestScene();
   anim.raf = requestAnimationFrame(animFrame);
 }
+let lastHeroKey = '';
 function animKick() {
   if (!animNeedsLoop()) {
     ctVis.frac = ctVis.target;
@@ -2323,14 +2399,34 @@ function animKick() {
     ctVis.up = ctVis.upTarget;
   }
   if (viewIsOn('v-connect')) {
-    drawHero();
     drawGraph(speedHist, !!(state && state.connected));
+    if (isLowPowerPC) {
+      // Статичный кадр на слабом ПК: hero-канвас перерисовываем только при
+      // смене состояния/темы, а не на каждый секундный тик статистики.
+      const key = document.body.className + '|' + (state && state.connected ? '1' : '0') + '|' + (state && state.connecting ? '1' : '0');
+      if (key !== lastHeroKey) {
+        lastHeroKey = key;
+        drawHero();
+      }
+    } else {
+      drawHero();
+    }
+  } else {
+    lastHeroKey = '';
   }
   if (viewIsOn('v-test')) drawTestScene();
   if (animNeedsLoop()) startAnimLoop(); else stopAnimLoop();
 }
 document.addEventListener('visibilitychange', function () {
   if (document.hidden) stopAnimLoop(); else animKick();
+});
+window.addEventListener('blur', function () {
+  animFocused = false;
+  stopAnimLoop();
+});
+window.addEventListener('focus', function () {
+  animFocused = true;
+  animKick();
 });
 if (mqReduce.addEventListener) mqReduce.addEventListener('change', animKick);
 window.addEventListener('resize', function () {
