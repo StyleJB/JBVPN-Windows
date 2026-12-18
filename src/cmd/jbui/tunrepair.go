@@ -346,11 +346,19 @@ func tunNameConflict(text string) bool {
 // Маршруты снимаем только тогда, когда живого ядра sing-box нет: пока оно
 // работает, JBVPN-маршруты — часть рабочего туннеля.
 func cleanupTunRoutes() {
+	// Быстрый фильтр: sing-box ставит маршруты через шлюз TUN 172.19.0.2.
+	// Если в таблице таких маршрутов нет (обычный случай), тяжёлый PowerShell
+	// не запускаем — на слабом ПК/при множестве Wintun-устройств Get-NetRoute
+	// занимает секунды. Нативный route print отрабатывает за доли секунды.
+	if out, err := runHiddenCTimeout(3*time.Second, "route", "print", "-4"); err == nil &&
+		!strings.Contains(out, "172.19.0.2") {
+		return
+	}
 	ps := "$sb=@(Get-Process sing-box -ErrorAction SilentlyContinue).Count;" +
 		"if ($sb -eq 0) {" +
 		"  Get-NetRoute -ErrorAction SilentlyContinue |" +
 		"    Where-Object { $_.InterfaceAlias -like 'JBVPN*' } |" +
 		"    Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue" +
 		"}"
-	_, _ = runHiddenC("powershell", "-NoProfile", "-NonInteractive", "-Command", ps)
+	_, _ = runHiddenCTimeout(15*time.Second, "powershell", "-NoProfile", "-NonInteractive", "-Command", ps)
 }

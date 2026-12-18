@@ -92,12 +92,14 @@ var ctTargets = []ctTarget{
 		down:  fmt.Sprintf("https://speed.cloudflare.com/__down?bytes=%d", ctDownLimit),
 		up:    "https://speed.cloudflare.com/__up",
 	},
-	// Запасная — свой сервер, если у узла нет доступа к Cloudflare.
+	// Запасная — свой сервер на вне-российском домене, если у узла нет
+	// доступа к Cloudflare. Домены .ru намеренно не используем: узел Xray
+	// отправляет .ru-трафик напрямую, и замер показал бы скорость провайдера.
 	{
-		label: "jbvpn.ru",
-		ping:  "https://jbvpn.ru/speedtest/ping.txt",
-		down:  "https://jbvpn.ru/speedtest/10mb.bin",
-		up:    "https://jbvpn.ru/speedtest/up.php",
+		label: "jbvpn.art",
+		ping:  "https://jbvpn.art/speedtest/ping.txt",
+		down:  "https://jbvpn.art/speedtest/10mb.bin",
+		up:    "https://jbvpn.art/speedtest/up.php",
 	},
 	{
 		label: "jbvpn.online",
@@ -107,13 +109,14 @@ var ctTargets = []ctTarget{
 	},
 }
 
-// контрольные адреса «трафик вообще куда-то идёт»
+// контрольные адреса «трафик вообще куда-то идёт» — только вне-российские
+// домены, которые узел Xray не пускает напрямую (иначе проверка туннеля
+// проходила бы через провайдера даже при мёртвом VPN).
 var ctProbeURLs = []string{
-	"https://jbvpn.ru/generate_204",
-	"https://jbvpn.online/generate_204",
-	"https://art.jbvpn.ru/generate_204",
 	"https://www.gstatic.com/generate_204",
 	"https://connectivitycheck.gstatic.com/generate_204",
+	"https://cp.cloudflare.com/generate_204",
+	"https://cloudflare.com/cdn-cgi/trace",
 }
 
 // выходы для определения внешнего IP (первый ответивший)
@@ -121,8 +124,6 @@ var ctIPURLs = []string{
 	"https://api.ipify.org",
 	"https://ifconfig.me/ip",
 	"https://1.1.1.1/cdn-cgi/trace",
-	"https://jbvpn.ru/generate_204",
-	"https://jbvpn.online/generate_204",
 }
 
 var (
@@ -186,7 +187,7 @@ func (a *App) emitTest(t ConnTest) {
 }
 
 func ctProxyURL() *url.URL {
-	return &url.URL{Scheme: "http", Host: fmt.Sprintf("127.0.0.1:%d", core.SBMixedPort)}
+	return &url.URL{Scheme: "http", Host: fmt.Sprintf("127.0.0.1:%d", core.SBTestPort)}
 }
 
 func ctClient(timeout time.Duration) *http.Client {
@@ -266,11 +267,11 @@ func (a *App) runConnTest(t *ConnTest, nodeID string, withSpeed bool) {
 	// Если локальный порт ядра не слушается, дальше проверять нечего: любая
 	// попытка «идти через туннель» упирается в закрытый порт. Пишем это прямо,
 	// чтобы был виден уровень поломки (ядро / узел / выход в сеть).
-	if !ctPortOpen(core.SBMixedPort) {
+	if !ctPortOpen(core.SBTestPort) {
 		t.Running, t.Done = false, true
 		t.Tunnel, t.PingOK = false, false
 		t.LossPct = 100
-		msg := fmt.Sprintf("ядро не запущено: локальный порт 127.0.0.1:%d не слушается", core.SBMixedPort)
+		msg := fmt.Sprintf("ядро не запущено: локальный порт 127.0.0.1:%d не слушается", core.SBTestPort)
 		// Заодно говорим, что с адаптером: отключённый адаптер — самая частая
 		// причина, по которой TUN не стартует (Wintun не открывает его вовсе).
 		name := tunIfaceName
