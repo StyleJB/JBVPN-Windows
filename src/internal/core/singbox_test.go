@@ -74,6 +74,10 @@ func TestSingBoxDNSIsDoHThroughProxy(t *testing.T) {
 				Type   string `json:"type"`
 				Tag    string `json:"tag"`
 				Detour string `json:"detour"`
+				TLS    struct {
+					ServerName  string   `json:"server_name"`
+					Certificate []string `json:"certificate"`
+				} `json:"tls"`
 			} `json:"servers"`
 			Final string `json:"final"`
 		} `json:"dns"`
@@ -90,6 +94,16 @@ func TestSingBoxDNSIsDoHThroughProxy(t *testing.T) {
 		}
 		if s.Detour != "proxy" {
 			t.Errorf("сервер %q идёт мимо туннеля (detour=%q)", s.Tag, s.Detour)
+		}
+		// Корни DoH должны быть закреплены в конфиге: на старых Windows
+		// системному хранилищу нельзя верить (SSL.com Root CA 2022 и ротации).
+		if len(s.TLS.Certificate) < 3 {
+			t.Errorf("сервер %q: в tls.certificate нет корневых сертификатов (%d)", s.Tag, len(s.TLS.Certificate))
+		}
+		for i, pem := range s.TLS.Certificate {
+			if !strings.Contains(pem, "BEGIN CERTIFICATE") {
+				t.Errorf("сервер %q: элемент tls.certificate[%d] не PEM", s.Tag, i)
+			}
 		}
 	}
 	if cfg.DNS.Final == "" {
