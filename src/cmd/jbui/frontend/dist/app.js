@@ -387,7 +387,7 @@ function renderNodes(list) {
       <div class="check"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M5 13l4 4 10-10"/></svg></div>
     </div>`).join('');
 
-  mini.innerHTML = nodes.slice(0, 4).map(n => `
+  mini.innerHTML = nodes.slice(0, 5).map(n => `
     <div class="node-mini" data-id="${esc(n.id)}"><span class="flag">${esc(n.flag)}</span>${esc(n.name)}<span class="ping">${n.ping || ''}</span></div>`).join('');
 
   $$('.node', strip).forEach(el => (el.onclick = () => pickNode(el.dataset.id)));

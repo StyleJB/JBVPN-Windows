@@ -146,6 +146,9 @@ body:not(.on) .btn:hover{filter:brightness(1.08);transform:translateY(-1px)}
 .node .top .nm{font-size:12px;font-weight:600}
 .node .top .pg{margin-left:auto;font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums}
 .node .cty{font-size:10.5px;color:var(--faint);margin-top:3px}
+.node{min-width:0}
+.node .top .nm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.node .cty{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bars{margin-top:9px;display:flex;gap:3px;align-items:flex-end;height:12px}
 .bars i{flex:1;border-radius:2px;background:rgba(255,255,255,.09)}
 .bars i.f1{background:linear-gradient(180deg,var(--ok),rgba(61,220,151,.35))}
@@ -153,7 +156,7 @@ body:not(.on) .btn:hover{filter:brightness(1.08);transform:translateY(-1px)}
 .selmark{position:absolute;right:10px;bottom:9px;font-size:9.5px;color:#BCC9FF;letter-spacing:.4px}
 
 /* ---------- nodes view ---------- */
-.nlist{display:flex;flex-direction:column;gap:8px;overflow:auto;padding-right:2px}
+.nlist{display:flex;flex-direction:column;gap:6px;flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding-right:2px}
 .nrow{display:flex;align-items:center;gap:13px;padding:10px 14px;border-radius:var(--r-md);border:1px solid var(--line);background:linear-gradient(180deg,rgba(255,255,255,.028),rgba(255,255,255,.008));cursor:pointer;transition:.16s}
 .nrow:hover{border-color:rgba(255,255,255,.13);background:rgba(255,255,255,.05)}
 .nrow.sel{border-color:rgba(110,139,255,.45);background:linear-gradient(90deg,rgba(110,139,255,.13),rgba(110,139,255,.02));box-shadow:0 8px 24px rgba(110,139,255,.1)}
@@ -334,7 +337,7 @@ body.connecting .btn-connect{background:linear-gradient(135deg,#C98A3B,#FFB648);
 .col .card:first-child .graph{flex:1;min-height:112px;margin-top:5px}
 body.on .graph-empty-text{display:none}
 .col .card:first-child{padding-bottom:10px}
-.nodes-strip{display:grid;grid-template-columns:1.15fr repeat(4,minmax(0,1fr));gap:8px;height:96px;flex:0 0 96px;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}
+.nodes-strip{display:grid;grid-template-columns:1.15fr repeat(5,minmax(0,1fr));gap:8px;height:96px;flex:0 0 96px;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}
 .node{padding:9px 10px;min-width:0}
 .node .nm,.node .cty{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .seg button:disabled{opacity:.45;cursor:default}
@@ -389,7 +392,7 @@ body.light .graph-empty-text{fill:#8A93A6}
 .nlist .ninfo{width:228px}
 @media (max-width:1050px){
   .col{width:246px;flex-basis:246px}
-  .nodes-strip{grid-template-columns:1.1fr repeat(4,1fr)}
+  .nodes-strip{grid-template-columns:1.1fr repeat(5,minmax(0,1fr))}
   .node .top .pg{display:none}
   .mdot{padding:4px 6px}
   .mdot .mdot-name{display:none}

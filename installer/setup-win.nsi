@@ -11,7 +11,7 @@
 !define APPEXE      "JBVPN.exe"
 !define CHECKEXE    "JBVPN-Check.exe"
 !define LAUNCHEREXE "JBVPN-Launch.exe"
-!define VERSION     "1.11.34"
+!define VERSION     "1.11.35"
 !define PUBLISHER   "JB VPN"
 !define SITE        "https://jbvpn.ru"
 !define UNKEY       "Software\Microsoft\Windows\CurrentVersion\Uninstall\JBVPN"
