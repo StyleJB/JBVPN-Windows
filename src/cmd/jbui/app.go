@@ -26,15 +26,27 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-const appVersion = "1.11.35"
+const appVersion = "1.11.36"
 
 // appBuild — дата сборки для окна «О программе» (одна строка, чтобы
 // обновлять её вместе с версией, а не искать по разметке).
-const appBuild = "22.12.2026"
+const appBuild = "30.12.2026"
 
 // autoNodeID — псевдо-узел «Авто»: клиент собирает транспорт сразу со всеми
 // локациями, а Xray выбирает быстрейшую и переключается при сбое.
 const autoNodeID = "__auto"
+
+// nodePing — задержка для сортировки/выбора: локальный TCP-замер, если он уже
+// есть, иначе серверный latency_ms (до завершения локального замера).
+func nodePing(n Node) int {
+	if n.Ping > 0 {
+		return n.Ping
+	}
+	if n.SrvPing > 0 {
+		return n.SrvPing
+	}
+	return 0
+}
 
 // State — то, что рисует главный экран.
 type State struct {
@@ -75,6 +87,12 @@ type Node struct {
 	Load     int    `json:"load"`
 	Online   bool   `json:"online"`
 	Primary  bool   `json:"primary"`
+	// Серверные метрики узла: задержка/потери с billing и флаг деградации.
+	// Ping выше — локальный TCP-замер; если он ещё не сделан/не прошёл,
+	// для сортировки и авто-выбора используется SrvPing.
+	SrvPing  int     `json:"srvPing,omitempty"`
+	LossPct  float64 `json:"lossPct,omitempty"`
+	Degraded bool    `json:"degraded,omitempty"`
 
 	// exitIP — настоящий публичный адрес узла из кабинета (поле exit_ip).
 	// По нему проверяем, что трафик вышел именно через выбранный узел, а не
@@ -182,6 +200,7 @@ func (a *App) startup(ctx context.Context) {
 		}
 	}
 	go a.smartScheduleLoop()
+	go a.configRefreshLoop()
 	go func() {
 		_ = a.reload()
 		a.pushState()
@@ -239,6 +258,37 @@ func (a *App) smartScheduleLoop() {
 					a.reportErr(err)
 				}
 			}
+		}
+	}
+}
+
+// configRefreshLoop подтягивает /config раз в 5 минут, чтобы статусы здоровья
+// узлов (online/degraded/latency_ms/loss_pct) обновлялись без перезапуска
+// клиента. Активный туннель не пересоздаём: Xray observatory сам обходит сбои,
+// а новый набор ссылок применится при следующем подключении/смене сети.
+func (a *App) configRefreshLoop() {
+	if a.ctx == nil {
+		return
+	}
+	tick := time.NewTicker(5 * time.Minute)
+	defer tick.Stop()
+	for {
+		select {
+		case <-a.ctx.Done():
+			return
+		case <-tick.C:
+			a.mu.Lock()
+			hasSession := a.state.HasSession
+			connecting := a.state.Connecting
+			a.mu.Unlock()
+			if !hasSession || connecting {
+				continue
+			}
+			if err := a.reload(); err != nil {
+				a.engine.note(fmt.Sprintf("обновление /config: %v", err))
+				continue
+			}
+			a.pushState()
 		}
 	}
 }
@@ -400,6 +450,20 @@ func (a *App) reload() error {
 		return err
 	}
 
+	// Локальный пинг сохраняем между перезагрузками /config (раз в 5 минут
+	// health-опрос не должен сбрасывать цифры в списке до следующего замера).
+	type prevPing struct {
+		ping int
+		host string
+		port int
+	}
+	oldPings := map[string]prevPing{}
+	a.mu.Lock()
+	for _, n := range a.nodes {
+		oldPings[n.ID] = prevPing{ping: n.Ping, host: n.Host, port: n.Port}
+	}
+	a.mu.Unlock()
+
 	nodes := make([]Node, 0, len(cfg.Servers))
 	links := make(map[string]string, len(cfg.Servers))
 	ws := make(map[string]string, len(cfg.Servers))
@@ -417,7 +481,11 @@ func (a *App) reload() error {
 		n := Node{
 			ID: srv.ID, Name: srv.Name, Host: srv.Host, Port: srv.Port,
 			Protocol: srv.Protocol, Load: srv.Clients, Online: srv.Online, Primary: srv.Primary,
+			SrvPing: srv.LatencyMS, LossPct: srv.LossPct, Degraded: srv.Degraded,
 			exitIP: srv.ExitIP,
+		}
+		if prev, ok := oldPings[srv.ID]; ok && prev.host == srv.Host && prev.port == srv.Port {
+			n.Ping = prev.ping
 		}
 		// У узла может быть два варианта транспорта; какой включить, решает
 		// настройка «Протокол» (auto — Reality, если он есть).
@@ -489,7 +557,7 @@ func (a *App) reload() error {
 				a.state.Country = n.Country
 				a.state.Flag = n.Flag
 				a.state.Protocol = n.Protocol
-				a.state.Ping = n.Ping
+				a.state.Ping = nodePing(n)
 				break
 			}
 		}
@@ -585,7 +653,7 @@ func (a *App) SelectNode(id string) error {
 				a.state.NodeName = n.Name
 				a.state.Country = n.Country
 				a.state.Flag = n.Flag
-				a.state.Ping = n.Ping
+				a.state.Ping = nodePing(n)
 				a.state.Protocol = n.Protocol
 				break
 			}
@@ -794,7 +862,7 @@ func (a *App) connectGuarded(guard int) error {
 			a.state.NodeName = n.Name
 			a.state.Country = n.Country
 			a.state.Flag = n.Flag
-			a.state.Ping = n.Ping
+			a.state.Ping = nodePing(n)
 			a.state.Protocol = n.Protocol
 		}
 		a.state.SessionStart = time.Now().Unix()
@@ -1799,15 +1867,33 @@ func (a *App) WinClose() {
 // ---------- внутреннее ----------
 
 // fastestNodeLocked — живой узел с наименьшим пингом. Вызывать под a.mu.
+// Авто-выбор сначала ищет среди живых и не деградировавших узлов; если таких
+// нет, разрешает деградировавшие, и только потом — любой первый.
 func (a *App) fastestNodeLocked() *Node {
-	best := -1
-	for i := range a.nodes {
-		if !a.nodes[i].Online {
-			continue
+	pick := func(allowDegraded bool) int {
+		best := -1
+		for i := range a.nodes {
+			n := &a.nodes[i]
+			if !n.Online {
+				continue
+			}
+			if !allowDegraded && n.Degraded {
+				continue
+			}
+			if best < 0 {
+				best = i
+				continue
+			}
+			pi, pb := nodePing(*n), nodePing(a.nodes[best])
+			if pi > 0 && (pb == 0 || pi < pb) {
+				best = i
+			}
 		}
-		if best < 0 || (a.nodes[i].Ping > 0 && a.nodes[i].Ping < a.nodes[best].Ping) {
-			best = i
-		}
+		return best
+	}
+	best := pick(false)
+	if best < 0 {
+		best = pick(true)
 	}
 	if best < 0 && len(a.nodes) > 0 {
 		best = 0
@@ -1830,7 +1916,7 @@ func (a *App) setAutoDisplayLocked() {
 		a.state.NodeName = "Авто · " + best.Name
 		a.state.Country = best.Country
 		a.state.Flag = best.Flag
-		a.state.Ping = best.Ping
+		a.state.Ping = nodePing(*best)
 	}
 }
 
@@ -1848,38 +1934,60 @@ func (a *App) autoModeLocked() bool {
 // не оставляет пользователя без VPN.
 func (a *App) autoLinksLocked() []string {
 	proto, _ := a.settings["proto"].(string)
-	ns := make([]Node, len(a.nodes))
-	copy(ns, a.nodes)
-	sort.SliceStable(ns, func(i, j int) bool {
-		pi, pj := ns[i].Ping, ns[j].Ping
-		if pi <= 0 {
-			pi = 1 << 30
+	// Авто-выбор: сначала только живые и не деградировавшие узлы (по данным
+	// /config: online + degraded/latency_ms/loss_pct с billing). Если таких нет
+	// или у них нет ссылок под выбранный протокол — разрешаем деградировавшие,
+	// затем все, чтобы не остаться без транспорта.
+	healthy := make([]Node, 0, len(a.nodes))
+	online := make([]Node, 0, len(a.nodes))
+	for _, n := range a.nodes {
+		if n.Online {
+			online = append(online, n)
 		}
-		if pj <= 0 {
-			pj = 1 << 30
+		if n.Online && !n.Degraded {
+			healthy = append(healthy, n)
 		}
-		return pi < pj
-	})
+	}
+	tiers := [][]Node{healthy, online, append([]Node(nil), a.nodes...)}
 	seen := map[string]bool{}
-	out := make([]string, 0, len(ns)*2)
-	add := func(s string) {
-		if s != "" && !seen[s] {
-			seen[s] = true
-			out = append(out, s)
+	for _, src := range tiers {
+		if len(src) == 0 {
+			continue
+		}
+		ns := append([]Node(nil), src...)
+		sort.SliceStable(ns, func(i, j int) bool {
+			pi, pj := nodePing(ns[i]), nodePing(ns[j])
+			if pi <= 0 {
+				pi = 1 << 30
+			}
+			if pj <= 0 {
+				pj = 1 << 30
+			}
+			return pi < pj
+		})
+		out := make([]string, 0, len(ns)*2)
+		add := func(s string) {
+			if s != "" && !seen[s] {
+				seen[s] = true
+				out = append(out, s)
+			}
+		}
+		for _, n := range ns {
+			switch proto {
+			case "vless":
+				add(a.links[n.ID])
+			case "ws":
+				add(a.linksWS[n.ID])
+			default:
+				add(a.links[n.ID])
+				add(a.linksWS[n.ID])
+			}
+		}
+		if len(out) > 0 {
+			return out
 		}
 	}
-	for _, n := range ns {
-		switch proto {
-		case "vless":
-			add(a.links[n.ID])
-		case "ws":
-			add(a.linksWS[n.ID])
-		default:
-			add(a.links[n.ID])
-			add(a.linksWS[n.ID])
-		}
-	}
-	return out
+	return nil
 }
 
 // currentLinksLocked — ссылки для мягкого перезапуска транспорта после смены

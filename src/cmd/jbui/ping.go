@@ -84,7 +84,7 @@ func (a *App) PingAll() ([]Node, error) {
 			if a.nodes[i].ID == list[j].ID {
 				a.nodes[i].Ping = results[j]
 				if a.state.NodeID == a.nodes[i].ID {
-					a.state.Ping = results[j]
+					a.state.Ping = nodePing(a.nodes[i])
 				}
 			}
 		}
@@ -102,7 +102,10 @@ func (a *App) PingAll() ([]Node, error) {
 		if out[i].Online != out[j].Online {
 			return out[i].Online
 		}
-		pi, pj := out[i].Ping, out[j].Ping
+		if out[i].Degraded != out[j].Degraded {
+			return !out[i].Degraded
+		}
+		pi, pj := nodePing(out[i]), nodePing(out[j])
 		if pi == 0 {
 			pi = 9999
 		}

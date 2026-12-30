@@ -52,6 +52,12 @@ type Server struct {
 	// ExitIP — публичный адрес узла (кабинет отдаёт его в exit_ip). Нужен,
 	// чтобы проверять выход трафика по настоящему адресу, а не по DNS.
 	ExitIP string `json:"exit_ip"`
+	// Здоровье узла от сервера (vpncore/app_api.py): задержка и потери с billing.
+	// Degraded = узел отвечает, но канал плохой (высокая задержка/потери);
+	// авто-режим обходит такие узлы, пока есть живые.
+	LatencyMS int     `json:"latency_ms"`
+	LossPct   float64 `json:"loss_pct"`
+	Degraded  bool    `json:"degraded"`
 }
 
 type AppConfig struct {
